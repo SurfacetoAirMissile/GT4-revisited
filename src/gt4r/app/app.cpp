@@ -327,8 +327,8 @@ bool App::init(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const bool has_value = i + 1 < argc;
-        if (a == "--host") online = {gt3r::LaunchSession::Kind::Host, {}};
-        else if (a == "--join" && has_value) online = {gt3r::LaunchSession::Kind::Join, argv[++i]};
+        if (a == "--host") online = {gt3r::LaunchSession::Kind::Host, {}, {}};
+        else if (a == "--join" && has_value) online = {gt3r::LaunchSession::Kind::Join, argv[++i], {}};
         else if (a == "--browse" && has_value) browse_ = argv[++i];
         else if (a == "--shot" && has_value) shot_path_ = argv[++i];
         else if (a == "--screen" && has_value) start_ = argv[++i];
@@ -715,7 +715,7 @@ SDL_AppResult App::iterate() {
         config_.set("music", "race_song", last);
         save_config();
     }
-    discord_status().frame(*this);
+    discord_status().frame(*this, screens_.empty() ? nullptr : screens_.back().get());
     updates().frame(*this, !screens_.empty() && screens_.back()->update_prompts());
     const bool modal = updates().modal(); // the update dialog takes the menu input
     if (touch_ui_) { // (player 1's pad from the on-screen controls, under what a script presses)
