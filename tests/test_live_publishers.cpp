@@ -3,9 +3,13 @@
 #include "base/file.h"
 #include "gt4r/app/live_publishers.h"
 #include "gt4r/app/sale_car_publisher.h"
+#include "gt4r/formats/course/course_file.h"
+#include "gt4r/sim/session.h"
+#include "gt4r/sim/showroom.h"
 #include "menu_run_flow.h"
 
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <string>
 
@@ -16,6 +20,24 @@ namespace {
 std::string read_text(const std::string& path) {
     const std::optional<gt3r::Bytes> bytes = gt3r::read_host_file(path);
     return bytes ? std::string(bytes->begin(), bytes->end()) : std::string();
+}
+
+db::SpecDb open_specdb(Disc& disc) {
+    gt3r::Volume* volume = &disc.volume();
+    return db::SpecDb(
+        [volume](const std::string& path) -> std::optional<Bytes> {
+            const gt3r::Volume::Entry* entry = volume->find(path);
+            return entry ? std::optional<Bytes>(volume->read(*entry)) : std::nullopt;
+        },
+        [volume](const std::string& directory) { return volume->list_dir(directory); }, "american");
+}
+
+std::shared_ptr<const course::Runway> open_road(Disc& disc, const std::string& label) {
+    const gt3r::Volume::Entry* entry = disc.volume().find("crs/" + label);
+    if (!entry) return nullptr;
+    const Bytes data = disc.volume().read(*entry);
+    const course::CourseFile file = course::CourseFile::parse(data);
+    return std::make_shared<const course::Runway>(course::Runway::parse(file.section(data, course::kSlotRunway)));
 }
 
 } // namespace
@@ -59,7 +81,12 @@ TEST(live_publishers_race_json) {
     car.position_m = {1, 2, 3};
     car.speed_m_s = 42.5f;
     car.wheels[0].slip_ratio = 0.25f;
+    car.performance = PublishedRacePerformance{250.5f, 31.25f, 6500, 4200, 1200, 1234.5f};
     race.cars.push_back(car);
+    PublishedRaceCar unavailable;
+    unavailable.index = 1;
+    unavailable.label = "unknown_car";
+    race.cars.push_back(unavailable);
 
     const std::string json = LivePublishers::serialize_race(race, 99);
     CHECK(json.find("\"schema\":\"gt4r.race.v1\"") != std::string::npos);
@@ -69,7 +96,52 @@ TEST(live_publishers_race_json) {
     CHECK(json.find("\"position_m\":[1,2,3]") != std::string::npos);
     CHECK(json.find("\"slip_ratio\":0.25") != std::string::npos);
     CHECK(json.find("\"fuel_l\":null") != std::string::npos);
+    CHECK(json.find("\"performance\":{\"power_ps\":250.5,\"torque_kgfm\":31.25") != std::string::npos);
+    CHECK(json.find("\"weight_kg\":1200,\"mass_kg\":1234.5") != std::string::npos);
+    CHECK(json.find("\"label\":\"unknown_car\",\"name\":\"\",\"performance\":null") != std::string::npos);
     CHECK(LivePublishers::serialize_race(std::nullopt, 99).find("\"active\":false") != std::string::npos);
+}
+
+TEST(live_publishers_race_performance_uses_tuned_session_car) {
+    Disc* disc = test::reference_discs().empty() ? nullptr : test::reference_discs().front();
+    if (!disc) SKIP("set GT4R_DISC to the US Gran Turismo 4 disc");
+    const sim::Program program = sim::Program::load(*disc);
+    if (!program.known()) SKIP("needs a supported Gran Turismo 4 program");
+    db::SpecDb db = open_specdb(*disc);
+    const std::shared_ptr<const course::Runway> road = open_road(*disc, "tsukuba");
+    CHECK(road != nullptr);
+    if (!road) return;
+
+    constexpr const char* kCar = "ka_01";
+    sim::Showroom showroom(db, program);
+    const std::optional<sim::ShowroomFigures> stock = showroom.stock(kCar);
+    CHECK(stock.has_value());
+    if (!stock) return;
+
+    sim::Entry stock_entry;
+    CHECK(sim::stock_car(db, program, kCar, stock_entry.equipment));
+    sim::Entry tuned_entry = stock_entry;
+    tuned_entry.equipment.set_b(sim::Equipment::PowerPct, 130);
+    tuned_entry.equipment.set_b(sim::Equipment::WeightPct, 80);
+    const std::optional<sim::ShowroomFigures> tuned = showroom.figures(tuned_entry.equipment);
+    CHECK(tuned.has_value());
+    if (!tuned) return;
+    CHECK(tuned->power.host() > stock->power.host());
+    CHECK(tuned->weight < stock->weight);
+
+    const std::vector<sim::Entry> entries{stock_entry, tuned_entry};
+    sim::Session session(db, program, road, entries);
+    const std::optional<sim::ShowroomFigures> stock_raced = sim::race_figures(session, program, 0);
+    const std::optional<sim::ShowroomFigures> tuned_raced = sim::race_figures(session, program, 1);
+    CHECK(stock_raced.has_value() && tuned_raced.has_value());
+    if (!stock_raced || !tuned_raced) return;
+    CHECK(std::fabs(stock_raced->power.host() - stock->power.host()) < 0.1f);
+    CHECK(std::fabs(tuned_raced->power.host() - tuned->power.host()) < 0.1f);
+    CHECK(std::fabs(tuned_raced->torque.host() - tuned->torque.host()) < 0.1f);
+    CHECK(stock_raced->weight == stock->weight);
+    CHECK(tuned_raced->weight == tuned->weight);
+    CHECK(tuned_raced->power.host() > stock_raced->power.host());
+    CHECK(tuned_raced->weight < stock_raced->weight);
 }
 
 TEST(live_publishers_write_and_clear) {

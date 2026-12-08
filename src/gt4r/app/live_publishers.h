@@ -56,9 +56,19 @@ struct PublishedWheel {
     bool tire_wear_available = false;
 };
 
+struct PublishedRacePerformance {
+    float power_ps = 0;
+    float torque_kgfm = 0;
+    int power_rpm = 0;
+    int torque_rpm = 0;
+    int weight_kg = 0;
+    float mass_kg = 0;
+};
+
 struct PublishedRaceCar {
     std::string label;
     std::string name;
+    std::optional<PublishedRacePerformance> performance;
     int index = 0;
     int grid_place = -1;
     int place = 0;

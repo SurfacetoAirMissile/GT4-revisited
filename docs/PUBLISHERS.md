@@ -53,5 +53,11 @@ unitless; steering and wheel angles are radians; fuel and tank capacity are lite
 the simulation's signed wear level when available. Replay-only states omit live-only fuel, pit and
 wear values where they cannot be reconstructed for the shown frame.
 
+`performance` reports the race-built car's peak `power_ps` and `torque_kgfm`, their `power_rpm` and
+`torque_rpm`, setup `weight_kg`, and current simulation `mass_kg`. These values use the car's
+installed equipment and engine condition, not just its catalog row. They are available for GT4
+simulation cars, including AI entrants and other GT4R online players' cars; otherwise `performance`
+is `null`.
+
 The publisher does not open a network listener. A companion app can watch these files and serve
 its own page on localhost.

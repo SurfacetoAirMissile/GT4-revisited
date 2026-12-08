@@ -3,6 +3,7 @@
 #include "gt4r/sim/showroom.h"
 
 #include "gt4r/sim/convert.h"
+#include "gt4r/sim/session.h"
 #include "sim/exact/car_fields.h"
 #include "sim/exact/params_build.h"
 #include "sim/exact/start.h"
@@ -206,6 +207,33 @@ std::optional<ShowroomFigures> Showroom::figures(const Equipment& eq, F conditio
     if (spec.b(0x05)) w = s16(w) + spec.b(0x05);
     f.weight = s16(w);
     return f;
+}
+
+std::optional<ShowroomFigures> race_figures(const Session& session, const Program& program, size_t car) {
+    if (!program.known() || !session.gt4_rules() || car >= session.cars().size()) return std::nullopt;
+
+    const std::array<u8, 0x20> condition = session.condition(car);
+    u32 engine_bits = 0, oil_bits = 0;
+    std::memcpy(&engine_bits, condition.data() + 4, sizeof(engine_bits));
+    std::memcpy(&oil_bits, condition.data() + 8, sizeof(oil_bits));
+    const F condition_factor = engine_condition(program, F::raw(engine_bits), F::raw(oil_bits), condition[0x14] != 0);
+
+    const Extra& record = session.gt4_record(car);
+    const EngineFigures engine = engine_figures(record.drive.e, condition_factor);
+    const Spec& spec = session.spec(car);
+    s32 weight = spec.weight_kg();
+    const s32 weight_percent = spec.b(0x08);
+    if (weight_percent != 0 && weight_percent != 100) weight = (weight * weight_percent) / 100;
+    if (spec.b(0x05)) weight += spec.b(0x05);
+
+    ShowroomFigures figures;
+    figures.power = engine.ps + extra_power(record.drive.d, program);
+    figures.torque = engine.kgfm;
+    figures.power_rpm = engine.power_rpm;
+    figures.torque_rpm = engine.torque_rpm;
+    figures.weight = s16(weight);
+    figures.mass = session.record(car).p.mass;
+    return figures;
 }
 
 GearChart gear_chart(const rules::DrivelineBlock& d, const rules::EngineBlock& e) {

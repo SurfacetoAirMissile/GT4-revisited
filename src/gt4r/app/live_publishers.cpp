@@ -131,6 +131,16 @@ std::string LivePublishers::serialize_race(const std::optional<PublishedRace>& r
         first_car = false;
         out += "{\"index\":" + std::to_string(car.index);
         out += ",\"label\":" + json_string(car.label) + ",\"name\":" + json_string(car.name);
+        out += ",\"performance\":";
+        if (car.performance) {
+            const PublishedRacePerformance& performance = *car.performance;
+            out += "{\"power_ps\":" + json_number(performance.power_ps);
+            out += ",\"torque_kgfm\":" + json_number(performance.torque_kgfm);
+            out += ",\"power_rpm\":" + std::to_string(performance.power_rpm) + ",\"torque_rpm\":" + std::to_string(performance.torque_rpm);
+            out += ",\"weight_kg\":" + std::to_string(performance.weight_kg) + ",\"mass_kg\":" + json_number(performance.mass_kg) + '}';
+        } else {
+            out += "null";
+        }
         out += ",\"paint\":" + std::to_string(car.paint);
         out += ",\"grid_place\":" + std::to_string(car.grid_place) + ",\"place\":" + std::to_string(car.place);
         out += ",\"lap\":" + std::to_string(car.lap) + ",\"laps_completed\":" + std::to_string(car.laps_completed);

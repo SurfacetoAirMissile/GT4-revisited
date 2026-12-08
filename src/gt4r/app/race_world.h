@@ -114,6 +114,15 @@ struct WorldSetup {
     bool your_music = true, remember_song = true;
 };
 
+struct RacePerformance {
+    float power_ps = 0;
+    float torque_kgfm = 0;
+    int power_rpm = 0;
+    int torque_rpm = 0;
+    int weight_kg = 0;
+    float mass_kg = 0;
+};
+
 namespace net {
 class RemoteCar;
 }
@@ -521,6 +530,8 @@ public:
     float gadget_impulse(size_t i) const;
     // A car's mass as the step reads it (the spec's weight, kg; 0 not known): the license tests' wall rule.
     float car_mass(size_t i) const;
+    // Its current engine output and mass from the race's built equipment and condition; none for a non-GT4 step.
+    std::optional<RacePerformance> car_performance(size_t i) const;
     // The seconds left of a car's penalty (the speed cap a hit gave; 0: none).
     int penalty_seconds(size_t i) const;
     // A car's stability and traction controls: 0 off, 1 on, 2 acting (Prologue's record F + 0x524 / 0x525).

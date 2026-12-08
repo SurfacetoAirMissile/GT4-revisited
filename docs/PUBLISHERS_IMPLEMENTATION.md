@@ -30,25 +30,27 @@ serves its own localhost page. No disc image or player-specific data is included
 | `src/gt4r/app/app.h` / `app.cpp` | App ownership, configuration, and orderly shutdown. |
 | `src/gt4r/app/sale_car_publisher.h` / `.cpp` | Focused dealer-car extraction. A used lot's focused `Item` row (including numbered rows) provides the selected car through `gcar`; new-car pages use their `CarFace`. |
 | `src/gt4r/app/screen_menu_viewer.cpp` | Sale snapshot update cadence and screen lifecycle. |
-| `src/gt4r/app/screen_race.cpp` | Race and replay state collection, including paused states. |
+| `src/gt4r/app/screen_race.cpp` | Race and replay state collection, including paused states and each car's built performance. |
+| `src/gt4r/app/race_world.h` / `.cpp`, `src/gt4r/sim/showroom.h` / `.cpp` | Current race performance from the session's built equipment and condition. |
 | `src/gt4r/app/screen_settings.cpp` | Publisher toggle and output path display. |
-| `tests/test_live_publishers.cpp` | Serialization, file lifecycle, and disc-backed sale-car extraction tests. |
+| `tests/test_live_publishers.cpp` | Serialization, file lifecycle, disc-backed used-lot extraction, and tuned-session performance tests. |
 | `docs/PUBLISHERS.md` | Companion-facing filenames, schemas, fields, units and update behavior. |
 
 ## Testing performed
 
-- Windows RelWithDebInfo targets `gt4r` and `gt4r_tests` built with MSVC 2022; `gt4r.exe --version`
-  reports GT4 Revisited 0.2.0 and engine 0.9.4.
-- With the provided SCUS-97328 v1.01 disc, the full suite reported **799 run, 70 skipped, 13 failed
-  checks**. All 13 failed checks were in `input_two_simulated_devices` and `input_simulated_devices`;
-  SDL reported a connected PS4 Controller during those tests. Prologue and other-release tests were
-  skipped because their disc images were unavailable.
-- All six publisher-specific tests passed, including used-lot capture, movement to another listing,
-  and active snapshot writes against the provided disc.
+- The RelWithDebInfo `gt4r_tests` target built with MSVC 2022; all seven publisher-specific tests
+  passed against the provided SCUS-97328 v1.01 disc. The Debug `gt4r` target also built and reported
+  GT4 Revisited 0.2.0 / engine 0.9.4 with `--version`.
+- The latest full-suite run preceded the race-performance addition: **799 run, 70 skipped, 13 failed
+  checks**. All 13 failures were in `input_two_simulated_devices` and `input_simulated_devices`,
+  where SDL reported a connected PS4 Controller. The full suite was not rerun for this addition.
+- Prologue and other-release disc-dependent tests were skipped because those disc images were
+  unavailable. The RelWithDebInfo app executable was already running, so its linker could not
+  replace it; that process was left untouched.
 
-The focused used-lot extraction and active JSON snapshot were exercised against the provided
-SCUS-97328 v1.01 disc through the GT mode runtime. The graphical app flow and disc-backed race
-publisher were not exercised here.
+The focused used-lot extraction and tuned-session performance calculation were exercised against
+the provided SCUS-97328 v1.01 disc. The graphical app flow and a live online race were not exercised
+here; online race cars use the same per-entry race session data as local cars.
 
 ## Windows package produced
 

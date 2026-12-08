@@ -1492,6 +1492,13 @@ float RaceWorld::car_mass(size_t i) const {
     return session_ && i < car_visuals_.size() ? session_->record(i).p.mass.host() : 0.0f;
 }
 
+std::optional<RacePerformance> RaceWorld::car_performance(size_t i) const {
+    if (!session_ || !program_ || i >= car_visuals_.size()) return std::nullopt;
+    const std::optional<sim::ShowroomFigures> figures = sim::race_figures(*session_, *program_, i);
+    if (!figures) return std::nullopt;
+    return RacePerformance{figures->power.host(), figures->torque.host(), figures->power_rpm, figures->torque_rpm, figures->weight, figures->mass.host()};
+}
+
 namespace {
 
 // A car's axes (right, up, back: the columns) as a quaternion.

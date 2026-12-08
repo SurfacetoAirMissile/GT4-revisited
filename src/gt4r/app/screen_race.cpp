@@ -4325,6 +4325,10 @@ public:
             car.index = int(i);
             car.label = world.car_label(i);
             car.name = world.car_name(i);
+            if (const std::optional<RacePerformance> performance = world.car_performance(i)) {
+                car.performance = PublishedRacePerformance{performance->power_ps, performance->torque_kgfm, performance->power_rpm, performance->torque_rpm,
+                                                           performance->weight_kg, performance->mass_kg};
+            }
             if (i < world.setup().entries.size()) {
                 car.grid_place = world.setup().entries[i].grid_place;
                 car.paint = world.setup().entries[i].paint;

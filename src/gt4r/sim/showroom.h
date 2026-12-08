@@ -27,6 +27,8 @@ namespace gt4r::sim {
 
 using rules::F;
 
+class Session;
+
 // 0x34F3F8's figures (its output block): the peak power and torque below the rev limit and their engine
 // speeds; the curve's points' speeds rounded to 100 rpm (each above the one before) with the power and
 // torque there.
@@ -126,5 +128,8 @@ private:
     const Program& program_;
     std::unique_ptr<Data> data_;
 };
+
+// The current figures of a built race car, including its race condition. Null for a non-GT4 session.
+std::optional<ShowroomFigures> race_figures(const Session& session, const Program& program, size_t car);
 
 } // namespace gt4r::sim
