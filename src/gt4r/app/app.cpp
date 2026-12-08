@@ -708,7 +708,7 @@ SDL_AppResult App::iterate() {
         config_.set("music", "race_song", last);
         save_config();
     }
-    discord_status().frame(*this);
+    discord_status().frame(*this, screens_.empty() ? nullptr : screens_.back().get());
     updates().frame(*this, !screens_.empty() && screens_.back()->update_prompts());
     const bool modal = updates().modal(); // the update dialog takes the menu input
     if (touch_ui_) { // (player 1's pad from the on-screen controls, under what a script presses)

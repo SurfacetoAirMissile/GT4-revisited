@@ -799,6 +799,8 @@ private:
         if (Presence::supported() && !Presence::app_id(app).empty()) {
             rows_.heading("Discord");
             rows_.choice("Show what you're playing", {"No", "Yes"}, Presence::enabled(app), [a](size_t i) { discord_status().set_enabled(*a, i == 1); });
+            // (online through a relay server: the session code, for friends to join with)
+            rows_.choice("Show the join code", {"No", "Yes"}, Presence::show_join_code(app), [a](size_t i) { discord_status().set_show_join_code(*a, i == 1); });
             rows_.info("Discord", discord_status().status_text(app));
         }
     }

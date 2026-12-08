@@ -532,6 +532,21 @@ Photo Lab, Multi-LAN Race), a race by its kind and course, then the car, the lap
 application's `logo` art asset (the app's icon). The clock is the session's. Scripted runs leave Discord alone unless
 `GT4R_DISCORD=1`.
 
+*Show the join code* (`[discord] join_code`, off by default): in an online battle through a relay server, the second line
+also shows the session code as the lobby writes it ("Hosting · Code ABCD-2345"), for the host and for every player, so
+friends can join with it. Direct and LAN sessions have no code and show none.
+
+Joining from Discord: in an online battle through a relay server the status carries the session as a party (its id from
+the session code) with a join secret (the engine's `net::join_secret`: the code and the relay server), so the profile has
+Discord's Join / Ask to Join button and friends can be invited from a Discord chat. The engine's client subscribes to
+`ACTIVITY_JOIN` and `ACTIVITY_JOIN_REQUEST`. The online lobby (`gt3r::OnlineLobby`, through `app/screen_online_lobby.cpp`)
+takes a Join clicked or an invite accepted on this computer while the lobby is open, and asks first when it is in another
+session. On the home screen or the game's title, a Join opens the home screen's Online battle (the title's menus give way)
+through the engine's launch request (`gt3r::LaunchSession`, as `--join`, with the friend's relay server). Either way it
+joins through the friend's relay server; the player's own relay setting is kept. Elsewhere (a race, the game's other
+menus) the Join waits until one of those is up. A friend asking to join is asked about over the lobby; the answer goes back
+to Discord. The game has to be running: Discord does not start it.
+
 ### Scripted races
 
 `--screen online` with `GT4R_ONLINE` (the top of `app/screen_online.cpp`): two copies race without the menus, direct or

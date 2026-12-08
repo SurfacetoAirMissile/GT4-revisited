@@ -21,6 +21,7 @@
 #include "gt4r/menu/save_editor.h"
 #include "gt4r/menu/text_table.h"
 #include "gt4r/net/identity.h"
+#include "gt4r/app/presence.h"
 #include "gt4r/net/presence_text.h"
 #include "net/socket.h"
 
@@ -94,6 +95,10 @@ public:
         return true;
     }
     gt3r::TouchLayout touch_layout() const override { return keyboard_open() ? gt3r::TouchLayout::None : gt3r::TouchLayout::Menu; }
+    // Joining from Discord (app/presence.h).
+    std::optional<std::string> take_discord_join() override { return discord_status().take_join(); }
+    std::optional<gt3r::platform::DiscordJoinRequest> take_discord_ask() override { return discord_status().take_join_request(); }
+    void answer_discord_ask(const std::string& user_id, bool accept) override { discord_status().answer_join_request(user_id, accept); }
 
 private:
     struct Page {
