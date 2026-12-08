@@ -4,6 +4,7 @@
 #include "gt4r/app/live_publishers.h"
 #include "gt4r/app/sale_car_publisher.h"
 #include "gt4r/formats/course/course_file.h"
+#include "gt4r/net/car_choice.h"
 #include "gt4r/sim/session.h"
 #include "gt4r/sim/showroom.h"
 #include "menu_run_flow.h"
@@ -102,6 +103,53 @@ TEST(live_publishers_race_json) {
     CHECK(LivePublishers::serialize_race(std::nullopt, 99).find("\"active\":false") != std::string::npos);
 }
 
+TEST(live_publishers_online_lobby_json) {
+    PublishedRace race;
+    race.mode = "online_lobby";
+    race.sequence = "online_battle_lobby";
+    PublishedOnlineLobby lobby;
+    lobby.local_index = 1;
+    lobby.local_host = false;
+    lobby.round = 3;
+    lobby.course_label = "tsukuba";
+    lobby.laps = 2;
+    lobby.boost = 1;
+    lobby.heavy = 1;
+    lobby.max_power_ps = 450;
+    lobby.garage_cars = true;
+    lobby.any_car = false;
+    PublishedLobbyPlayer player;
+    player.index = 0;
+    player.player_id = 7;
+    player.player_name = "Host";
+    player.host = true;
+    player.connected = true;
+    player.ready = true;
+    player.sequence = 8;
+    PublishedLobbyCarChoice car;
+    car.label = "ka_01";
+    car.name = "Ford Ka '01";
+    car.paint_index = 2;
+    car.garage = true;
+    car.tire_kind = -1;
+    car.equipment_hex = "0102fe";
+    car.condition_hex = "aabb";
+    car.performance = PublishedRacePerformance{80.5f, 11.2f, 6200, 4000, 850, 862.5f};
+    player.car = car;
+    lobby.grid.push_back(player);
+    race.lobby = lobby;
+
+    const std::string json = LivePublishers::serialize_race(race, 123);
+    CHECK(json.find("\"mode\":\"online_lobby\"") != std::string::npos);
+    CHECK(json.find("\"lobby\":{\"local_index\":1") != std::string::npos);
+    CHECK(json.find("\"player_name\":\"Host\"") != std::string::npos);
+    CHECK(json.find("\"label\":\"ka_01\"") != std::string::npos);
+    CHECK(json.find("\"equipment_hex\":\"0102fe\"") != std::string::npos);
+    CHECK(json.find("\"power_ps\":80.5") != std::string::npos);
+    CHECK(json.find("\"heavy\":1") != std::string::npos);
+    CHECK(json.find("\"cars\":[]") != std::string::npos);
+}
+
 TEST(live_publishers_race_performance_uses_tuned_session_car) {
     Disc* disc = test::reference_discs().empty() ? nullptr : test::reference_discs().front();
     if (!disc) SKIP("set GT4R_DISC to the US Gran Turismo 4 disc");
@@ -142,6 +190,22 @@ TEST(live_publishers_race_performance_uses_tuned_session_car) {
     CHECK(tuned_raced->weight == tuned->weight);
     CHECK(tuned_raced->power.host() > stock_raced->power.host());
     CHECK(tuned_raced->weight < stock_raced->weight);
+
+    gt3r::Volume* volume = &disc->volume();
+    net::CarBuilder builder(db, program, [volume](const std::string& path) -> std::optional<Bytes> {
+        const gt3r::Volume::Entry* entry = volume->find(path);
+        return entry ? std::optional<Bytes>(volume->read(*entry)) : std::nullopt;
+    });
+    net::CarChoice choice;
+    choice.label = kCar, choice.garage = true, choice.equipment = tuned_entry.equipment;
+    choice.condition[0x14] = 1;
+    const std::optional<net::CarPerformance> lobby_performance = builder.performance(choice, 0);
+    CHECK(lobby_performance.has_value());
+    if (lobby_performance) {
+        CHECK(std::fabs(lobby_performance->power_ps - tuned->power.host()) < 0.1f);
+        CHECK(std::fabs(lobby_performance->torque_kgfm - tuned->torque.host()) < 0.1f);
+        CHECK(lobby_performance->weight_kg == tuned->weight);
+    }
 }
 
 TEST(live_publishers_write_and_clear) {
@@ -187,6 +251,9 @@ TEST(live_publishers_race_update_cadence) {
     race.mode = "live", race.course_label = "tsukuba", race.sequence = "arcade";
     publishers.publish_race(race);
     CHECK(!publishers.race_update_due("live", "tsukuba", "arcade", false, false, false));
+    race.event_label = "lobby choice changed";
+    publishers.publish_race(race, true);
+    CHECK(read_text(publishers.directory() + "race.json").find("\"event_label\":\"lobby choice changed\"") != std::string::npos);
     CHECK(publishers.race_update_due("live", "tsukuba", "arcade", true, false, false));
     publishers.shutdown();
     std::filesystem::remove_all(root);

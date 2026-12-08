@@ -12,14 +12,16 @@ The files are in the GT4R data folder's `publishers/` directory:
 | File | Active while |
 | --- | --- |
 | `used-car.json` | A car is focused in a Gran Turismo mode used-car lot or new-car dealer. |
-| `race.json` | A race screen has a race state, including live races, paused races and replays. |
+| `race.json` | A race state or an active online battle lobby is available. |
 
 The files are complete current-state snapshots, not event logs. GT4R writes a temporary sibling
 file and renames it over the snapshot, so readers do not observe a partially written document.
-Active snapshots are refreshed at least once per second; a selection or race-state transition can
-write sooner. Leaving the relevant screen writes `active: false`. Enabling publishers and orderly
-shutdown also write inactive snapshots. `updated_at_unix_ms` is the Unix time in milliseconds of
-the last write; a companion should use it to recognize a file left behind by a crash.
+Active race snapshots are refreshed at least once per second; race-state transitions write sooner.
+Online lobby snapshots are refreshed once per second and rewritten immediately when a local or
+remote member record changes. Leaving the relevant screen writes `active: false`. Enabling
+publishers and orderly shutdown also write inactive snapshots. `updated_at_unix_ms` is the Unix
+time in milliseconds of the last write; a companion should use it to recognize a file left behind
+by a crash.
 
 ## Sale-car snapshot (`gt4r.sale-car.v1`)
 
@@ -40,10 +42,20 @@ different release.
 ## Race snapshot (`gt4r.race.v1`)
 
 The top level includes `schema`, `updated_at_unix_ms`, `active`, `mode`, `sequence`, `course`,
-`event_label`, `paused`, `started`, `finished`, `player`, lap/time values, and `cars`. `mode` is
-`live`, `online`, `replay`, or `demonstration`. A replay reports the frame currently shown, also
-when playback is paused. The player is car index 0; `player.place` and `player.lap` are the current
-race-flow values.
+`event_label`, `paused`, `started`, `finished`, `player`, lap/time values, `lobby`, and `cars`.
+`mode` is `live`, `online`, `online_lobby`, `replay`, or `demonstration`. A replay reports the frame
+currently shown, also when playback is paused. The player is car index 0 in a race; `player.place`
+and `player.lap` are the current race-flow values.
+
+For `mode: "online_lobby"`, `cars` is empty and `lobby.grid` contains the current players in host
+grid order; `lobby` also contains the round, course, host rules and limits. Grid entries include
+player identity, connection/readiness state, blocked status, and each player's selected car and
+settings (transmission, aids, tire choice, and steering-device kind). `build_digest` identifies the
+built car; mod-car package metadata is included when present. Garage cars include their equipment
+and condition records as lowercase hex (`0x178` and `0x20` bytes respectively); `performance`
+contains the built power, torque, and weight figures when available. The grid snapshot is written
+when a lobby member record changes, including when the local player chooses a car or a remote
+player's updated car record arrives.
 
 Each car entry includes its label, name, grid and current place, lap/crossing progress, finish and
 lap times, position/orientation/velocity, speed, engine RPM, gear, applied throttle/brake/steer,

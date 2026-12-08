@@ -65,6 +65,59 @@ struct PublishedRacePerformance {
     float mass_kg = 0;
 };
 
+struct PublishedLobbyCarChoice {
+    std::string label;
+    std::string name;
+    std::uint32_t paint_index = 0;
+    bool garage = false;
+    int tire_kind = -1;
+    bool automatic = true;
+    bool asm_on = true;
+    bool tcs_on = true;
+    bool wheel_aid = false;
+    int driver = 0;
+    std::string equipment_hex;
+    std::string condition_hex;
+    std::string build_digest;
+    std::string package_sha256;
+    std::string donor;
+    std::uint32_t package_size = 0;
+    std::optional<PublishedRacePerformance> performance;
+};
+
+struct PublishedLobbyPlayer {
+    int index = 0;
+    std::uint32_t player_id = 0;
+    std::string player_name;
+    bool local = false;
+    bool host = false;
+    bool connected = false;
+    bool ready = false;
+    int sequence = 0;
+    bool blocked = false;
+    std::string problem;
+    std::optional<PublishedLobbyCarChoice> car;
+};
+
+struct PublishedOnlineLobby {
+    int local_index = -1;
+    bool local_host = false;
+    std::uint16_t round = 0;
+    std::string course_label;
+    int laps = 0;
+    bool tire_wear = false;
+    int handicap = 0;
+    int boost = 0;
+    int heavy = 0;
+    int penalty = 0;
+    int ghost_ping_ms = 0;
+    std::uint16_t max_power_ps = 0;
+    bool garage_cars = true;
+    bool any_car = true;
+    std::uint16_t allowed_tires_mask = 0;
+    std::vector<PublishedLobbyPlayer> grid;
+};
+
 struct PublishedRaceCar {
     std::string label;
     std::string name;
@@ -125,6 +178,7 @@ struct PublishedRace {
     int laps = 0;
     std::int64_t elapsed_ms = 0;
     std::int64_t time_limit_ms = 0;
+    std::optional<PublishedOnlineLobby> lobby;
     std::vector<PublishedRaceCar> cars;
 };
 
@@ -139,7 +193,7 @@ public:
 
     void publish_sale_car(const std::optional<PublishedCar>& car);
     bool race_update_due(std::string_view mode, std::string_view course, std::string_view sequence, bool paused, bool started, bool finished) const;
-    void publish_race(const PublishedRace& race);
+    void publish_race(const PublishedRace& race, bool force = false);
     void clear_sale_car();
     void clear_race();
     void shutdown();

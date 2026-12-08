@@ -9,6 +9,7 @@
 
 #include "gt4r/app/car_picker.h"
 #include "gt4r/app/online.h"
+#include "gt4r/app/live_publishers.h"
 
 #include "app/online_lobby.h"
 #include "app/text_keyboard.h"
@@ -41,6 +42,17 @@ bool loopback_only() {
     return e && *e && *e != '0';
 }
 
+template <size_t N> std::string hex_bytes(const std::array<u8, N>& bytes) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(N * 2);
+    for (u8 value : bytes) {
+        out.push_back(kHex[value >> 4]);
+        out.push_back(kHex[value & 15]);
+    }
+    return out;
+}
+
 class OnlineLobbyScreen : public Screen, public gt3r::OnlineLobby {
 public:
     OnlineLobbyScreen(App& app, menu::Runtime& rt) : app_(app), rt_(rt) {
@@ -71,6 +83,7 @@ public:
     }
 
     ~OnlineLobbyScreen() override {
+        if (lobby_snapshot_) app_.publishers().clear_race();
         net::Lobby& l = net::lobby();
         l.observe = {};
         l.end();
@@ -198,10 +211,17 @@ private:
         net::Lobby& l = net::lobby();
         l.poll(); // (its events come to session_event through Lobby::observe)
         if (l.closed()) {
+            publish_lobby_snapshot(false);
             l.end();
             return;
         }
-        if (std::optional<net::OnlineRace> online = l.take_race()) race(std::move(*online));
+        const bool changed = l.changed();
+        if (std::optional<net::OnlineRace> online = l.take_race()) {
+            lobby_snapshot_.reset(); // the race screen takes over race.json
+            race(std::move(*online));
+            return;
+        }
+        publish_lobby_snapshot(changed);
     }
     void side_frame() override {
         // The local network's lobbies are found while the host's is open.
@@ -234,6 +254,7 @@ private:
     void back_from_race() override {
         net::Lobby& l = net::lobby();
         l.end_race();
+        lobby_snapshot_.reset();
         ready_ = starting_ = false;
         if (!l.active()) return;
         l.enter_sync();
@@ -739,6 +760,103 @@ private:
             if (host) m.rules = rules_, m.limits = limits_, m.course = course_label();
         });
     }
+
+    PublishedRace lobby_snapshot() const {
+        net::Lobby& lobby = net::lobby();
+        const net::Member& host = lobby.host_member();
+        PublishedRace out;
+        out.mode = "online_lobby";
+        out.sequence = "online_battle_lobby";
+        out.started = false;
+        out.player_index = lobby.my_index();
+        out.laps = host.rules.laps;
+
+        PublishedOnlineLobby state;
+        state.local_index = lobby.my_index();
+        state.local_host = lobby.host();
+        state.round = lobby.round();
+        state.course_label = !host.course.empty() ? host.course : course_label();
+        state.laps = host.rules.laps;
+        state.tire_wear = host.rules.tire_wear;
+        state.handicap = host.rules.handicap;
+        state.boost = host.rules.boost;
+        state.heavy = host.rules.heavy;
+        state.penalty = host.rules.penalty;
+        state.ghost_ping_ms = host.rules.ghost_ping_ms;
+        state.max_power_ps = host.limits.max_power;
+        state.garage_cars = host.limits.garage_cars;
+        state.any_car = host.limits.any_car;
+        state.allowed_tires_mask = host.limits.tires;
+        out.course_label = state.course_label;
+        for (const gt3r::LobbyCourse& course : courses_)
+            if (course.label == state.course_label) {
+                out.course_name = course.name;
+                break;
+            }
+        state.grid.reserve(size_t(lobby.count()));
+        const int local_index = lobby.my_index();
+        for (int i = 0; i < lobby.count(); ++i) {
+            PublishedLobbyPlayer player;
+            player.index = i;
+            player.player_id = lobby.id_of(i);
+            player.player_name = lobby.name(i);
+            player.local = i == local_index;
+            player.host = i == 0;
+            player.connected = lobby.session().player(u8(player.player_id)) != nullptr;
+            const net::Member& member = lobby.member(i);
+            player.sequence = member.sequence;
+            player.ready = member.sequence >= 8 && member.choice.has_value() && member.sync == lobby.round();
+            if (member.choice) {
+                const net::CarChoice& choice = *member.choice;
+                PublishedLobbyCarChoice car;
+                car.label = choice.label;
+                car.name = cars_ ? cars_->name(choice.label) : choice.label;
+                car.paint_index = choice.paint;
+                car.garage = choice.garage;
+                car.tire_kind = choice.tire;
+                car.automatic = choice.automatic;
+                car.asm_on = choice.asm_on;
+                car.tcs_on = choice.tcs_on;
+                car.wheel_aid = choice.wheel_aid;
+                car.driver = choice.driver;
+                if (choice.garage) {
+                    car.equipment_hex = hex_bytes(choice.equipment.bytes);
+                    car.condition_hex = hex_bytes(choice.condition);
+                }
+                if (choice.digest) car.build_digest = std::to_string(choice.digest);
+                car.package_sha256 = choice.package;
+                car.donor = choice.donor;
+                car.package_size = choice.package_size;
+                if (lobby.performance_of)
+                    if (const std::optional<net::CarPerformance> performance = lobby.performance_of(choice, state.course_label))
+                        car.performance = PublishedRacePerformance{performance->power_ps, performance->torque_kgfm, performance->power_rpm,
+                                                                   performance->torque_rpm, performance->weight_kg, performance->mass_kg};
+                player.car = std::move(car);
+                player.problem = lobby.car_problem(i);
+                player.blocked = !player.problem.empty();
+            }
+            state.grid.push_back(std::move(player));
+        }
+        out.lobby = std::move(state);
+        return out;
+    }
+
+    void publish_lobby_snapshot(bool changed) {
+        net::Lobby& lobby = net::lobby();
+        if (!app_.publishers().enabled() || !lobby.active() || lobby.racing() || page() == kPageStart) {
+            if (lobby_snapshot_) app_.publishers().clear_race();
+            lobby_snapshot_.reset();
+            return;
+        }
+        if (changed || !lobby_snapshot_) {
+            lobby_snapshot_ = lobby_snapshot();
+            app_.publishers().publish_race(*lobby_snapshot_, true);
+            return;
+        }
+        if (app_.publishers().race_update_due("online_lobby", lobby_snapshot_->course_label, lobby_snapshot_->sequence, false, false, false))
+            app_.publishers().publish_race(*lobby_snapshot_);
+    }
+
     int index_of(u8 id) const {
         net::Lobby& l = net::lobby();
         for (int i = 0; i < l.count(); ++i)
@@ -852,6 +970,7 @@ private:
     net::RaceRules rules_;
     net::LobbyLimits limits_;
     net::CarChoice choice_;
+    std::optional<PublishedRace> lobby_snapshot_;
     std::string disc_label_; // the disc car last chosen, while a garage car is
     u8 disc_paint_ = 0;
     int disc_tire_ = -1;

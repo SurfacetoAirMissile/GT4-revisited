@@ -37,6 +37,16 @@ struct CarChoice {
 
     bool operator==(const CarChoice& o) const;
 };
+
+struct CarPerformance {
+    float power_ps = 0;
+    float torque_kgfm = 0;
+    int power_rpm = 0;
+    int torque_rpm = 0;
+    int weight_kg = 0;
+    float mass_kg = 0;
+};
+
 void write_choice(gt3r::net::Writer& w, const CarChoice& c);
 // `next`: a byte after the record that is no section of it, read past (the tag of the next section; 0: none).
 bool read_choice(gt3r::net::Reader& r, CarChoice& c, u8* next = nullptr);
@@ -67,6 +77,7 @@ public:
     // The menus' figures of the car as raced: its power (PS) and weight (kg); 0 when it cannot be built.
     int power(const CarChoice& c) const;
     int weight(const CarChoice& c) const;
+    std::optional<CarPerformance> performance(const CarChoice& c, int course_kind) const;
     // The car's tire kinds as raced on a paved course, front and rear (sim::tire_kind; -1: none or no such car).
     std::array<int, 2> tires(const CarChoice& c) const;
     // The kinds an arcade car can be put on (CarChoice::tire), in order: those of which the car has a part on either axle

@@ -73,6 +73,17 @@ void append_fields(std::string& out, const std::vector<PublishedField>& fields) 
     out += ']';
 }
 
+void append_performance(std::string& out, const std::optional<PublishedRacePerformance>& performance) {
+    if (!performance) {
+        out += "null";
+        return;
+    }
+    out += "{\"power_ps\":" + json_number(performance->power_ps);
+    out += ",\"torque_kgfm\":" + json_number(performance->torque_kgfm);
+    out += ",\"power_rpm\":" + std::to_string(performance->power_rpm) + ",\"torque_rpm\":" + std::to_string(performance->torque_rpm);
+    out += ",\"weight_kg\":" + std::to_string(performance->weight_kg) + ",\"mass_kg\":" + json_number(performance->mass_kg) + '}';
+}
+
 } // namespace
 
 std::string LivePublishers::serialize_sale_car(const std::optional<PublishedCar>& car, std::int64_t updated_at_unix_ms) {
@@ -124,6 +135,52 @@ std::string LivePublishers::serialize_race(const std::optional<PublishedRace>& r
     out += ",\"laps\":" + std::to_string(race->laps);
     out += ",\"elapsed_ms\":" + std::to_string(race->elapsed_ms);
     out += ",\"time_limit_ms\":" + std::to_string(race->time_limit_ms);
+    out += ",\"lobby\":";
+    if (race->lobby) {
+        const PublishedOnlineLobby& lobby = *race->lobby;
+        out += "{\"local_index\":" + std::to_string(lobby.local_index) + ",\"local_host\":" + std::string(lobby.local_host ? "true" : "false");
+        out += ",\"round\":" + std::to_string(lobby.round) + ",\"course_label\":" + json_string(lobby.course_label);
+        out += ",\"rules\":{\"laps\":" + std::to_string(lobby.laps) + ",\"tire_wear\":" + std::string(lobby.tire_wear ? "true" : "false");
+        out += ",\"handicap\":" + std::to_string(lobby.handicap) + ",\"boost\":" + std::to_string(lobby.boost) + ",\"heavy\":" + std::to_string(lobby.heavy);
+        out += ",\"penalty\":" + std::to_string(lobby.penalty) + ",\"ghost_ping_ms\":" + std::to_string(lobby.ghost_ping_ms) + '}';
+        out += ",\"limits\":{\"max_power_ps\":" + std::to_string(lobby.max_power_ps);
+        out += ",\"garage_cars\":" + std::string(lobby.garage_cars ? "true" : "false") + ",\"any_car\":" + std::string(lobby.any_car ? "true" : "false");
+        out += ",\"allowed_tires_mask\":" + std::to_string(lobby.allowed_tires_mask) + '}';
+        out += ",\"grid\":[";
+        bool first_player = true;
+        for (const PublishedLobbyPlayer& player : lobby.grid) {
+            if (!first_player) out += ',';
+            first_player = false;
+            out += "{\"index\":" + std::to_string(player.index) + ",\"player_id\":" + std::to_string(player.player_id);
+            out += ",\"player_name\":" + json_string(player.player_name);
+            out += ",\"local\":" + std::string(player.local ? "true" : "false") + ",\"host\":" + std::string(player.host ? "true" : "false");
+            out += ",\"connected\":" + std::string(player.connected ? "true" : "false");
+            out += ",\"ready\":" + std::string(player.ready ? "true" : "false") + ",\"sequence\":" + std::to_string(player.sequence);
+            out += ",\"blocked\":" + std::string(player.blocked ? "true" : "false") + ",\"problem\":" + json_string(player.problem);
+            out += ",\"car\":";
+            if (!player.car) {
+                out += "null}";
+                continue;
+            }
+            const PublishedLobbyCarChoice& car = *player.car;
+            out += "{\"label\":" + json_string(car.label) + ",\"name\":" + json_string(car.name);
+            out += ",\"paint_index\":" + std::to_string(car.paint_index) + ",\"garage\":" + std::string(car.garage ? "true" : "false");
+            out += ",\"tire_kind\":" + std::to_string(car.tire_kind) + ",\"automatic\":" + std::string(car.automatic ? "true" : "false");
+            out += ",\"asm_on\":" + std::string(car.asm_on ? "true" : "false") + ",\"tcs_on\":" + std::string(car.tcs_on ? "true" : "false");
+            out += ",\"wheel_aid\":" + std::string(car.wheel_aid ? "true" : "false") + ",\"driver\":" + std::to_string(car.driver);
+            out += ",\"equipment_hex\":" + (car.equipment_hex.empty() ? "null" : json_string(car.equipment_hex));
+            out += ",\"condition_hex\":" + (car.condition_hex.empty() ? "null" : json_string(car.condition_hex));
+            out += ",\"build_digest\":" + (car.build_digest.empty() ? "null" : json_string(car.build_digest));
+            out += ",\"package_sha256\":" + (car.package_sha256.empty() ? "null" : json_string(car.package_sha256));
+            out += ",\"donor\":" + (car.donor.empty() ? "null" : json_string(car.donor));
+            out += ",\"package_size\":" + std::to_string(car.package_size) + ",\"performance\":";
+            append_performance(out, car.performance);
+            out += "}}";
+        }
+        out += "]}";
+    } else {
+        out += "null";
+    }
     out += ",\"cars\":[";
     bool first_car = true;
     for (const PublishedRaceCar& car : race->cars) {
@@ -132,15 +189,7 @@ std::string LivePublishers::serialize_race(const std::optional<PublishedRace>& r
         out += "{\"index\":" + std::to_string(car.index);
         out += ",\"label\":" + json_string(car.label) + ",\"name\":" + json_string(car.name);
         out += ",\"performance\":";
-        if (car.performance) {
-            const PublishedRacePerformance& performance = *car.performance;
-            out += "{\"power_ps\":" + json_number(performance.power_ps);
-            out += ",\"torque_kgfm\":" + json_number(performance.torque_kgfm);
-            out += ",\"power_rpm\":" + std::to_string(performance.power_rpm) + ",\"torque_rpm\":" + std::to_string(performance.torque_rpm);
-            out += ",\"weight_kg\":" + std::to_string(performance.weight_kg) + ",\"mass_kg\":" + json_number(performance.mass_kg) + '}';
-        } else {
-            out += "null";
-        }
+        append_performance(out, car.performance);
         out += ",\"paint\":" + std::to_string(car.paint);
         out += ",\"grid_place\":" + std::to_string(car.grid_place) + ",\"place\":" + std::to_string(car.place);
         out += ",\"lap\":" + std::to_string(car.lap) + ",\"laps_completed\":" + std::to_string(car.laps_completed);
@@ -230,12 +279,12 @@ bool LivePublishers::race_update_due(std::string_view mode, std::string_view cou
     return !race_active_ || identity_changed || std::chrono::steady_clock::now() - race_written_ >= kHeartbeat;
 }
 
-void LivePublishers::publish_race(const PublishedRace& race) {
+void LivePublishers::publish_race(const PublishedRace& race, bool force) {
     if (!enabled_) return;
     const auto now = std::chrono::steady_clock::now();
     const bool identity_changed = !have_race_identity_ || race.mode != last_race_mode_ || race.course_label != last_race_course_ || race.sequence != last_race_sequence_ ||
                                   race.paused != last_race_paused_ || race.started != last_race_started_ || race.finished != last_race_finished_;
-    if (race_active_ && !identity_changed && now - race_written_ < kHeartbeat) return;
+    if (!force && race_active_ && !identity_changed && now - race_written_ < kHeartbeat) return;
     if (!write_snapshot("race.json", serialize_race(race))) return;
     race_active_ = true;
     last_race_mode_ = race.mode;

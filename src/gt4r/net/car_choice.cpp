@@ -282,4 +282,19 @@ int CarBuilder::weight(const CarChoice& c) const {
     return f ? f->weight : 0;
 }
 
+std::optional<CarPerformance> CarBuilder::performance(const CarChoice& c, int course_kind) const {
+    const std::optional<sim::Equipment> eq = raced(c, course_kind);
+    if (!eq) return std::nullopt;
+    sim::F condition = sim::F::raw(0x3F800000);
+    if (c.garage) {
+        u32 engine_bits = 0, oil_bits = 0;
+        std::memcpy(&engine_bits, c.condition.data() + 4, sizeof(engine_bits));
+        std::memcpy(&oil_bits, c.condition.data() + 8, sizeof(oil_bits));
+        condition = sim::engine_condition(program_, sim::F::raw(engine_bits), sim::F::raw(oil_bits), c.condition[0x14] != 0);
+    }
+    const std::optional<sim::ShowroomFigures> figures = showroom_->figures(*eq, condition);
+    if (!figures) return std::nullopt;
+    return CarPerformance{figures->power.host(), figures->torque.host(), figures->power_rpm, figures->torque_rpm, figures->weight, figures->mass.host()};
+}
+
 } // namespace gt4r::net

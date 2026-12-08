@@ -109,6 +109,10 @@ bool online_setup(App& app) {
         const std::optional<sim::CourseRow> row = sim::course_row(*sdb, course);
         return b->raced(c, row ? row->kind : 0);
     };
+    l.performance_of = [b, sdb](const net::CarChoice& c, const std::string& course) {
+        const std::optional<sim::CourseRow> row = sim::course_row(*sdb, course);
+        return b->performance(c, row ? row->kind : 0);
+    };
     l.tires_of = [b](const net::CarChoice& c) { return b->tires(c); };
     l.tire_choices = [b](const net::CarChoice& c) { return b->tire_choices(c); };
     online_mod_cars(app, l);

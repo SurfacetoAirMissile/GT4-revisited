@@ -119,6 +119,7 @@ public:
     std::function<u64(const CarChoice&)> digest_car;
     std::function<std::string(const CarChoice&, const LobbyLimits&)> check_car;
     std::function<std::optional<sim::Equipment>(const CarChoice&, const std::string& course)> build_car;
+    std::function<std::optional<CarPerformance>(const CarChoice&, const std::string& course)> performance_of;
     // The car's tire kinds on a paved course, front and rear (-1: none), and the kinds it can be put on (CarBuilder's).
     std::function<std::array<int, 2>(const CarChoice&)> tires_of;
     std::function<std::vector<int>(const CarChoice&)> tire_choices;
