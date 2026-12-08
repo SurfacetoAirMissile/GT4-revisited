@@ -10,12 +10,12 @@
 // Discord alone unless GT4R_DISCORD=1.
 //
 // [discord] app_id: the Discord application to show as (the default is kDiscordAppId).
-// Joining from Discord: in an online battle through a relay server, the status carries the session as a party with a join
-// secret (the engine's net::join_secret: the code and the relay server), so the profile has a Join / Ask to Join button and
-// friends can be invited from a chat. A Join clicked on this computer opens the home screen's Online battle from the home
+// Joining from Discord: in an online battle through a relay server, the status carries the session as a public party with a
+// join secret (the engine's net::join_secret: the code and the relay server), so the profile has a Join button and friends
+// can be invited from a chat (anyone with the code can join anyway: there is nothing to ask). Discord starts the game for a
+// Join when it is not running (the launch registered when the status starts; macOS: the bundle's Info.plist). A Join clicked on this computer opens the home screen's Online battle from the home
 // screen or the game's title (the game's title closed first) and joins through the friend's relay server; in an open lobby
-// the lobby (gt3r::OnlineLobby) takes it, asking first when it is in another session. A friend asking to join is asked
-// about over the lobby.
+// the lobby (gt3r::OnlineLobby) takes it, asking first when it is in another session.
 //
 // [discord] join_code = on (Show the join code): in an online battle through a relay server, the second line also shows the
 // session code ("Hosting · Code ABCD-2345"), so friends can join with it. Off by default.
@@ -54,8 +54,6 @@ public:
 
     // Joining from Discord, for the online lobby (the engine's client's).
     std::optional<std::string> take_join() { return client_.take_join(); }
-    std::optional<gt3r::platform::DiscordJoinRequest> take_join_request() { return client_.take_join_request(); }
-    void answer_join_request(const std::string& user_id, bool accept) { client_.answer_join_request(user_id, accept); }
 
     // The activity a text makes (tests).
     static gt3r::platform::DiscordActivity activity(const PresenceText& t, long long since);

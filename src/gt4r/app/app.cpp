@@ -326,8 +326,8 @@ bool App::init(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const bool has_value = i + 1 < argc;
-        if (a == "--host") online = {gt3r::LaunchSession::Kind::Host, {}};
-        else if (a == "--join" && has_value) online = {gt3r::LaunchSession::Kind::Join, argv[++i]};
+        if (a == "--host") online = {gt3r::LaunchSession::Kind::Host, {}, {}};
+        else if (a == "--join" && has_value) online = {gt3r::LaunchSession::Kind::Join, argv[++i], {}};
         else if (a == "--browse" && has_value) browse_ = argv[++i];
         else if (a == "--shot" && has_value) shot_path_ = argv[++i];
         else if (a == "--screen" && has_value) start_ = argv[++i];
