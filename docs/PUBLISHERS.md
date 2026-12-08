@@ -1,0 +1,57 @@
+# Live publishers
+
+Live publishers export the current sale-car selection and race state as JSON snapshots for a
+companion app. They are off by default. Turn **Settings > Disc & saves > This app > Live data
+publishers** on to enable them.
+
+For code locations and the implementation/test record, see
+[PUBLISHERS_IMPLEMENTATION.md](PUBLISHERS_IMPLEMENTATION.md).
+
+The files are in the GT4R data folder's `publishers/` directory:
+
+| File | Active while |
+| --- | --- |
+| `used-car.json` | A car is focused in a Gran Turismo mode used-car lot or new-car dealer. |
+| `race.json` | A race screen has a race state, including live races, paused races and replays. |
+
+The files are complete current-state snapshots, not event logs. GT4R writes a temporary sibling
+file and renames it over the snapshot, so readers do not observe a partially written document.
+Active snapshots are refreshed at least once per second; a selection or race-state transition can
+write sooner. Leaving the relevant screen writes `active: false`. Enabling publishers and orderly
+shutdown also write inactive snapshots. `updated_at_unix_ms` is the Unix time in milliseconds of
+the last write; a companion should use it to recognize a file left behind by a crash.
+
+## Sale-car snapshot (`gt4r.sale-car.v1`)
+
+The top level has `schema`, `updated_at_unix_ms`, `active`, and—when active—`vendor`, `sale_type`,
+and `car`. `vendor` is `used_car_lot` or `new_car_dealer`; `sale_type` is `used` or `new`.
+
+`car` contains the stable `label`, display `name`, model, maker, country, category, drivetrain,
+year, selected paint, credit price, exact odometer in meters (used listings), and available
+condition values. `specifications` contains named technical details from the car data. The
+`displayed_details` list contains the named values shown by the focused menu item, in the menu's
+language. Price display and specification strings follow the game region and selected units;
+machine-facing fields such as `price_credits` and `odometer_m` remain numeric.
+
+Values come from the open disc, active mods, menu selection, and current game state. Fields that
+are not available are `null`, empty, or omitted as appropriate; they are not guessed from a
+different release.
+
+## Race snapshot (`gt4r.race.v1`)
+
+The top level includes `schema`, `updated_at_unix_ms`, `active`, `mode`, `sequence`, `course`,
+`event_label`, `paused`, `started`, `finished`, `player`, lap/time values, and `cars`. `mode` is
+`live`, `online`, `replay`, or `demonstration`. A replay reports the frame currently shown, also
+when playback is paused. The player is car index 0; `player.place` and `player.lap` are the current
+race-flow values.
+
+Each car entry includes its label, name, grid and current place, lap/crossing progress, finish and
+lap times, position/orientation/velocity, speed, engine RPM, gear, applied throttle/brake/steer,
+contact state, fuel when available, pit state, and four wheel records. Position and wheel centers
+are in course-space meters; velocity and speed are meters per second; orientation vectors are
+unitless; steering and wheel angles are radians; fuel and tank capacity are liters. Wheel wear is
+the simulation's signed wear level when available. Replay-only states omit live-only fuel, pit and
+wear values where they cannot be reconstructed for the shown frame.
+
+The publisher does not open a network listener. A companion app can watch these files and serve
+its own page on localhost.

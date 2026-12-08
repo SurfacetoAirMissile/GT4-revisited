@@ -1,0 +1,295 @@
+#include "gt4r/app/live_publishers.h"
+
+#include "base/file.h"
+#include "base/log.h"
+
+#include <cmath>
+#include <iomanip>
+#include <locale>
+#include <sstream>
+
+namespace gt4r {
+namespace {
+
+constexpr auto kHeartbeat = std::chrono::seconds(1);
+
+std::int64_t unix_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+std::string json_string(const std::string& value) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(value.size() + 2);
+    out.push_back('"');
+    for (const unsigned char c : value) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20) {
+                out += "\\u00";
+                out.push_back(kHex[c >> 4]);
+                out.push_back(kHex[c & 0x0F]);
+            } else {
+                out.push_back(char(c));
+            }
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+std::string json_number(double value) {
+    if (!std::isfinite(value)) return "null";
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::setprecision(9) << value;
+    return out.str();
+}
+
+template <class T>
+std::string json_optional(const std::optional<T>& value) {
+    return value ? json_number(double(*value)) : "null";
+}
+
+std::string json_vec3(const std::array<float, 3>& value) {
+    return "[" + json_number(value[0]) + "," + json_number(value[1]) + "," + json_number(value[2]) + "]";
+}
+
+void append_fields(std::string& out, const std::vector<PublishedField>& fields) {
+    out += '[';
+    bool first = true;
+    for (const PublishedField& field : fields) {
+        if (!first) out += ',';
+        first = false;
+        out += "{\"name\":" + json_string(field.name) + ",\"value\":" + json_string(field.value) + '}';
+    }
+    out += ']';
+}
+
+} // namespace
+
+std::string LivePublishers::serialize_sale_car(const std::optional<PublishedCar>& car, std::int64_t updated_at_unix_ms) {
+    if (updated_at_unix_ms == 0) updated_at_unix_ms = unix_ms();
+    std::string out = "{\"schema\":\"gt4r.sale-car.v1\",\"updated_at_unix_ms\":" + std::to_string(updated_at_unix_ms);
+    out += car ? ",\"active\":true,\"vendor\":" : ",\"active\":false";
+    if (!car) return out + '}';
+
+    out += json_string(car->vendor);
+    out += ",\"sale_type\":" + json_string(car->sale_type);
+    out += ",\"car\":{\"label\":" + json_string(car->label);
+    out += ",\"name\":" + json_string(car->name);
+    out += ",\"model\":" + json_string(car->model);
+    out += ",\"maker\":" + json_string(car->maker);
+    out += ",\"country\":" + json_string(car->country);
+    out += ",\"category\":" + json_string(car->category);
+    out += ",\"drivetrain\":" + json_string(car->drivetrain);
+    out += ",\"year\":" + std::to_string(car->year);
+    out += ",\"paint\":{\"index\":" + std::to_string(car->paint_index) + ",\"name\":" + json_string(car->paint_name) + '}';
+    out += ",\"price_credits\":" + json_optional(car->price_credits);
+    out += ",\"price_display\":" + json_string(car->price_display);
+    out += ",\"odometer_m\":" + json_optional(car->odometer_m);
+    out += ",\"condition\":{\"engine\":" + json_optional(car->engine_condition);
+    out += ",\"oil\":" + json_optional(car->oil_condition);
+    out += ",\"dirt\":" + json_optional(car->dirt);
+    out += ",\"body\":" + json_optional(car->body_condition);
+    out += ",\"no_wear\":" + std::string(car->no_wear ? "true" : "false") + '}';
+    out += ",\"specifications\":";
+    append_fields(out, car->specifications);
+    out += ",\"displayed_details\":";
+    append_fields(out, car->displayed_details);
+    return out + "}}";
+}
+
+std::string LivePublishers::serialize_race(const std::optional<PublishedRace>& race, std::int64_t updated_at_unix_ms) {
+    if (updated_at_unix_ms == 0) updated_at_unix_ms = unix_ms();
+    std::string out = "{\"schema\":\"gt4r.race.v1\",\"updated_at_unix_ms\":" + std::to_string(updated_at_unix_ms);
+    if (!race) return out + ",\"active\":false}";
+
+    out += ",\"active\":true,\"mode\":" + json_string(race->mode);
+    out += ",\"sequence\":" + json_string(race->sequence);
+    out += ",\"course\":{\"label\":" + json_string(race->course_label) + ",\"name\":" + json_string(race->course_name) + '}';
+    out += ",\"event_label\":" + json_string(race->event_label);
+    out += ",\"paused\":" + std::string(race->paused ? "true" : "false");
+    out += ",\"started\":" + std::string(race->started ? "true" : "false");
+    out += ",\"finished\":" + std::string(race->finished ? "true" : "false");
+    out += ",\"player\":{\"index\":" + std::to_string(race->player_index);
+    out += ",\"place\":" + std::to_string(race->player_place) + ",\"lap\":" + std::to_string(race->player_lap) + '}';
+    out += ",\"laps\":" + std::to_string(race->laps);
+    out += ",\"elapsed_ms\":" + std::to_string(race->elapsed_ms);
+    out += ",\"time_limit_ms\":" + std::to_string(race->time_limit_ms);
+    out += ",\"cars\":[";
+    bool first_car = true;
+    for (const PublishedRaceCar& car : race->cars) {
+        if (!first_car) out += ',';
+        first_car = false;
+        out += "{\"index\":" + std::to_string(car.index);
+        out += ",\"label\":" + json_string(car.label) + ",\"name\":" + json_string(car.name);
+        out += ",\"paint\":" + std::to_string(car.paint);
+        out += ",\"grid_place\":" + std::to_string(car.grid_place) + ",\"place\":" + std::to_string(car.place);
+        out += ",\"lap\":" + std::to_string(car.lap) + ",\"laps_completed\":" + std::to_string(car.laps_completed);
+        out += ",\"crossing_count\":" + std::to_string(car.crossing_count);
+        out += ",\"finished\":" + std::string(car.finished ? "true" : "false");
+        out += ",\"rolling_start_held\":" + std::string(car.rolling_start_held ? "true" : "false");
+        out += ",\"current_lap_ms\":" + std::to_string(car.current_lap_ms);
+        out += ",\"last_lap_ms\":" + std::to_string(car.last_lap_ms);
+        out += ",\"best_lap_ms\":" + std::to_string(car.best_lap_ms);
+        out += ",\"finish_time_ms\":" + std::to_string(car.finish_time_ms);
+        out += ",\"course_distance_m\":" + json_number(car.course_distance_m);
+        out += ",\"total_distance_m\":" + json_number(car.total_distance_m);
+        out += ",\"position_m\":" + json_vec3(car.position_m);
+        out += ",\"velocity_m_s\":" + json_vec3(car.velocity_m_s);
+        out += ",\"forward\":" + json_vec3(car.forward) + ",\"right\":" + json_vec3(car.right) + ",\"up\":" + json_vec3(car.up);
+        out += ",\"speed_m_s\":" + json_number(car.speed_m_s) + ",\"engine_rpm\":" + json_number(car.engine_rpm);
+        out += ",\"gear\":" + std::to_string(car.gear);
+        out += ",\"clutch_closed\":" + std::string(car.clutch_closed ? "true" : "false");
+        out += ",\"throttle\":" + json_number(car.throttle) + ",\"brake\":" + json_number(car.brake) + ",\"steer\":" + json_number(car.steer);
+        out += ",\"brake_lamps\":" + std::string(car.brake_lamps ? "true" : "false");
+        out += ",\"reverse_lamps\":" + std::string(car.reverse_lamps ? "true" : "false");
+        out += ",\"contact\":{\"strength\":" + json_number(car.contact) + ",\"kind\":" + std::to_string(car.contact_kind) +
+               ",\"car_index\":" + std::to_string(car.contact_car) + '}';
+        out += ",\"fuel_l\":" + json_optional(car.fuel_l) + ",\"tank_l\":" + json_optional(car.tank_l);
+        out += ",\"pit\":{\"stage\":" + std::to_string(car.pit_stage) + ",\"stops\":" + std::to_string(car.pit_stops) +
+               ",\"requested\":" + std::string(car.pit_requested ? "true" : "false") + ",\"penalty_seconds\":" + std::to_string(car.penalty_seconds) + '}';
+        out += ",\"wheels\":[";
+        for (size_t i = 0; i < car.wheels.size(); ++i) {
+            if (i) out += ',';
+            const PublishedWheel& wheel = car.wheels[i];
+            out += "{\"index\":" + std::to_string(i) + ",\"center_m\":" + json_vec3(wheel.center_m);
+            out += ",\"steer_rad\":" + json_number(wheel.steer_rad) + ",\"spin_rad\":" + json_number(wheel.spin_rad);
+            out += ",\"spin_rate_rad_s\":" + json_number(wheel.spin_rate_rad_s) + ",\"travel_m\":" + json_number(wheel.travel_m);
+            out += ",\"slip\":" + json_number(wheel.slip) + ",\"slip_angle_rad\":" + json_number(wheel.slip_angle_rad);
+            out += ",\"slip_ratio\":" + json_number(wheel.slip_ratio) + ",\"brake_heat\":" + json_number(wheel.brake_heat);
+            out += ",\"tire_wear\":" + (wheel.tire_wear_available ? json_number(wheel.tire_wear) : "null");
+            out += ",\"on_ground\":" + std::string(wheel.on_ground ? "true" : "false") + '}';
+        }
+        out += "]}";
+    }
+    return out + "]}";
+}
+
+void LivePublishers::configure(std::string data_dir, bool enabled) {
+    if (!data_dir.empty() && data_dir.back() != '/' && data_dir.back() != '\\') data_dir.push_back('/');
+    directory_ = data_dir + "publishers/";
+    enabled_ = false;
+    sale_active_ = false;
+    race_active_ = false;
+    last_sale_key_.clear();
+    have_race_identity_ = false;
+    if (enabled) set_enabled(true);
+}
+
+void LivePublishers::set_enabled(bool enabled) {
+    if (enabled_ == enabled) return;
+    if (!enabled) {
+        write_inactive_snapshots();
+        enabled_ = false;
+        return;
+    }
+    enabled_ = true;
+    sale_active_ = false;
+    race_active_ = false;
+    last_sale_key_.clear();
+    have_race_identity_ = false;
+    write_inactive_snapshots();
+}
+
+void LivePublishers::publish_sale_car(const std::optional<PublishedCar>& car) {
+    if (!enabled_) return;
+    if (!car) return clear_sale_car();
+    const std::string key = serialize_sale_car(car, 1);
+    const auto now = std::chrono::steady_clock::now();
+    if (sale_active_ && key == last_sale_key_ && now - sale_written_ < kHeartbeat) return;
+    if (write_snapshot("used-car.json", serialize_sale_car(car))) {
+        sale_active_ = true;
+        last_sale_key_ = key;
+        sale_written_ = now;
+    }
+}
+
+bool LivePublishers::race_update_due(std::string_view mode, std::string_view course, std::string_view sequence, bool paused, bool started, bool finished) const {
+    if (!enabled_) return false;
+    const bool identity_changed = !have_race_identity_ || mode != last_race_mode_ || course != last_race_course_ || sequence != last_race_sequence_ || paused != last_race_paused_ ||
+                                  started != last_race_started_ || finished != last_race_finished_;
+    return !race_active_ || identity_changed || std::chrono::steady_clock::now() - race_written_ >= kHeartbeat;
+}
+
+void LivePublishers::publish_race(const PublishedRace& race) {
+    if (!enabled_) return;
+    const auto now = std::chrono::steady_clock::now();
+    const bool identity_changed = !have_race_identity_ || race.mode != last_race_mode_ || race.course_label != last_race_course_ || race.sequence != last_race_sequence_ ||
+                                  race.paused != last_race_paused_ || race.started != last_race_started_ || race.finished != last_race_finished_;
+    if (race_active_ && !identity_changed && now - race_written_ < kHeartbeat) return;
+    if (!write_snapshot("race.json", serialize_race(race))) return;
+    race_active_ = true;
+    last_race_mode_ = race.mode;
+    last_race_course_ = race.course_label;
+    last_race_sequence_ = race.sequence;
+    last_race_paused_ = race.paused;
+    last_race_started_ = race.started;
+    last_race_finished_ = race.finished;
+    have_race_identity_ = true;
+    race_written_ = now;
+}
+
+void LivePublishers::clear_sale_car() {
+    if (!enabled_ || !sale_active_) return;
+    if (write_snapshot("used-car.json", serialize_sale_car(std::nullopt))) {
+        sale_active_ = false;
+        last_sale_key_.clear();
+    }
+}
+
+void LivePublishers::clear_race() {
+    if (!enabled_ || !race_active_) return;
+    if (write_snapshot("race.json", serialize_race(std::nullopt))) {
+        race_active_ = false;
+        have_race_identity_ = false;
+    }
+}
+
+void LivePublishers::shutdown() {
+    if (!enabled_) return;
+    write_inactive_snapshots();
+    enabled_ = false;
+}
+
+void LivePublishers::write_inactive_snapshots() {
+    if (directory_.empty()) return;
+    write_snapshot("used-car.json", serialize_sale_car(std::nullopt));
+    write_snapshot("race.json", serialize_race(std::nullopt));
+    sale_active_ = false;
+    race_active_ = false;
+    last_sale_key_.clear();
+    have_race_identity_ = false;
+}
+
+bool LivePublishers::write_snapshot(const std::string& filename, const std::string& contents) {
+    if (directory_.empty()) return false;
+    if (!gt3r::host_is_directory(directory_) && !gt3r::host_make_dir(directory_)) {
+        const std::string error = "could not create " + directory_;
+        if (error != last_write_error_) LOG_WARN("Publishers: %s", error.c_str());
+        last_write_error_ = error;
+        return false;
+    }
+    const std::string path = directory_ + filename;
+    const std::string temporary = path + ".tmp";
+    const gt3r::ByteSpan bytes(reinterpret_cast<const gt3r::u8*>(contents.data()), contents.size());
+    if (!gt3r::write_host_file(temporary, bytes) || !gt3r::host_rename(temporary, path)) {
+        gt3r::host_remove(temporary);
+        const std::string error = "could not replace " + path;
+        if (error != last_write_error_) LOG_WARN("Publishers: %s", error.c_str());
+        last_write_error_ = error;
+        return false;
+    }
+    last_write_error_.clear();
+    return true;
+}
+
+} // namespace gt4r

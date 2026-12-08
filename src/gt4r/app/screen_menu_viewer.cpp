@@ -13,6 +13,7 @@
 #include "gt4r/app/menu_models.h"
 #include "gt4r/app/menu_movies.h"
 #include "gt4r/app/screen_saves.h"
+#include "gt4r/app/sale_car_publisher.h"
 #include "gt4r/menu/app_button.h"
 #include "gt4r/menu/game_internal.h"
 #include "gt4r/menu/keyboard_typing.h"
@@ -75,7 +76,6 @@ void play_sound_call(audio::MenuSound& s, const menu::SoundCall& c) {
     else if (m == "stopStream") s.stop_stream();
     else if (m == "pauseStream") s.pause_stream(number(0, 1) != 0);
 }
-
 
 class MenuViewer : public Screen {
 public:
@@ -193,7 +193,7 @@ public:
         }
         if (runtime_) {
             sync_wide_mode();
-            return update_running(app, m);
+            return update_running(app, m, dt);
         }
         if (player_) { // the menus left (or failed to start: the error shown until a key)
             if (error_.empty() || m.pressed(PadButton::Cross) || m.pressed(PadButton::Triangle)) app.pop();
@@ -277,6 +277,19 @@ private:
     struct Entry {
         std::string name, language;
     };
+
+    void publish_sale_car_if_due(App& app, double dt) {
+        const menu::LiveWidget* page = runtime_ ? runtime_->current_page() : nullptr;
+        const menu::LiveWidget* focus = runtime_ ? runtime_->focused() : nullptr;
+        const bool enabled = app.publishers().enabled();
+        sale_publish_elapsed_ += dt;
+        const bool changed = page != last_sale_page_ || focus != last_sale_focus_ || enabled != last_sale_enabled_;
+        if (enabled && (changed || sale_publish_elapsed_ >= 1.0)) {
+            app.publishers().publish_sale_car(runtime_ ? focused_sale_car(*runtime_) : std::nullopt);
+            sale_publish_elapsed_ = 0;
+        }
+        last_sale_page_ = page, last_sale_focus_ = focus, last_sale_enabled_ = enabled;
+    }
 
     void open(App& app) {
         if (projects_.empty()) return;
@@ -430,7 +443,10 @@ private:
     // The transitions' pictures (the screen can go without stop(): another disc chosen; the app ends with the screens
     // before the renderer).
 public:
-    ~MenuViewer() override { release_pictures(); }
+    ~MenuViewer() override {
+        if (app_) app_->publishers().clear_sale_car();
+        release_pictures();
+    }
 
 private:
     void release_pictures() {
@@ -456,7 +472,7 @@ private:
             if (audio::AppSound* sound = app_->sound()) sound->stop();
     }
 
-    void update_running(App& app, const MenuInput& m) {
+    void update_running(App& app, const MenuInput& m, double dt) {
         // Mods installed or switched since: their new cars into the menus' database and makers' lists (an online download).
         if (app.mods_generation() != mods_seen_) {
             mods_seen_ = app.mods_generation();
@@ -535,6 +551,7 @@ private:
                 const int phase = menu::transition_phase(transition);
                 if (!(menu::transition_defers_focus(transition) && (phase == 0 || phase == 1))) cursor_.step(*runtime_);
             }
+            publish_sale_car_if_due(app, dt);
             if (timing_) uneven_ += steps != 1;
             if (loading_) loading_->step(float(steps) / 60.0f);
             if (timing_ && double(SDL_GetTicksNS() - u0) / 1e6 > 20) LOG_INFO("Menu timing: the scripts took %.1f ms", double(SDL_GetTicksNS() - u0) / 1e6);
@@ -1137,6 +1154,10 @@ private:
     long long credits_ = -1; // a scripted run's credits; -1: the game's own
     std::optional<menu::RaceRequest> race_; // what the running menus asked for at their end
     App* app_ = nullptr;                    // set when the menus start running
+    const menu::LiveWidget* last_sale_page_ = nullptr;
+    const menu::LiveWidget* last_sale_focus_ = nullptr;
+    bool last_sale_enabled_ = false;
+    double sale_publish_elapsed_ = 0;
     gt3r::UiRect menu_button_{};            // the button beside the page as last drawn (UI units), empty when not shown (way())
 };
 

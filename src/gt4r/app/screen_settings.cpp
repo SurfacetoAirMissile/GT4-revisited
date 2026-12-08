@@ -762,6 +762,8 @@ private:
             a->config().set("game", "start", i ? "hub" : "game");
             a->save_config();
         });
+        rows_.choice("Live data publishers", {"Off", "On"}, app.publishers_enabled(), [a](size_t i) { a->set_publishers_enabled(i == 1); });
+        rows_.info("Publisher files", app.data_dir() + "publishers/used-car.json and race.json");
         rows_.action("Data folder", app.data_dir(), "open it", [this, a] { show(*a, a->data_dir()); });
         rows_.action("Screenshots (F12)", "", "open the folder", [this, a] {
             SDL_CreateDirectory((a->data_dir() + "screenshots").c_str());

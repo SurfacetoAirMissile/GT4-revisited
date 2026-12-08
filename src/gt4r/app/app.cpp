@@ -231,6 +231,7 @@ bool App::init(int argc, char** argv) {
     SDL_CreateDirectory(mods_dir().c_str());
     config_path_ = data_dir_ + "config.ini";
     if (auto cfg = gt3r::IniDocument::load(config_path_)) config_ = std::move(*cfg);
+    publishers_.configure(data_dir_, publishers_enabled());
     // iOS: the disc images and folders picked in the Files app's picker are readable again (their bookmarks), and those of the
     // app's own folder from an earlier install are found in this one's (the engine's platform/ios_files.h). Elsewhere nothing.
     {
@@ -491,6 +492,12 @@ db::SpecDb* App::db() {
 
 void App::save_config() {
     if (!config_.save(config_path_)) LOG_WARN("Could not save %s", config_path_.c_str());
+}
+
+void App::set_publishers_enabled(bool enabled) {
+    config_.set("publishers", "enabled", enabled ? "on" : "off");
+    publishers_.set_enabled(enabled);
+    save_config();
 }
 
 void App::show_open_dialog() {
@@ -1013,6 +1020,7 @@ void App::shutdown() {
     recorder_.reset(); // (the video and its sound closed)
     screens_.clear(); // (screens stop their streams before the audio and the disc go)
     pending_.clear();
+    publishers_.shutdown();
     course_ahead_.forget();
     music_.library().cancel(); // (a scan's and the measuring's threads)
     forget_disc_music();

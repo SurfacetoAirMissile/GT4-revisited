@@ -10,6 +10,7 @@
 #include "base/config.h"
 #include "gt4r/app/performance_hint.h"
 #include "gt4r/app/pipeline_warm.h"
+#include "gt4r/app/live_publishers.h"
 #include "gt4r/video/video_recorder.h"
 #include "gt4r/audio/app_sound.h"
 #include "gt4r/audio/your_music.h"
@@ -255,6 +256,9 @@ public:
     audio::AppSound* sound();
     gt3r::IniDocument& config() { return config_; }
     void save_config();
+    bool publishers_enabled() const { return config_.get("publishers", "enabled").value_or("off") == "on"; }
+    void set_publishers_enabled(bool enabled);
+    LivePublishers& publishers() { return publishers_; }
     const MenuInput& menu() const { return menu_; }
     MenuInput& menu() { return menu_; } // (a page that types text suppresses the keys typed)
     // The pad the menus read this frame, its sticks too.
@@ -379,6 +383,7 @@ private:
     bool db_tried_ = false;
     u32 mods_generation_ = 0;
     gt3r::IniDocument config_;
+    LivePublishers publishers_;
     std::string data_dir_, config_path_;
     MenuInput menu_;
     std::vector<std::unique_ptr<Screen>> screens_, pending_;

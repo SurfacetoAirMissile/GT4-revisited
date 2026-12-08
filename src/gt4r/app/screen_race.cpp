@@ -4262,6 +4262,8 @@ public:
     }
     ~RaceScreen() override {
         feedback_.stop(app_.input(), 0);
+        app_.publishers().clear_race();
+        app_.publishers().clear_sale_car();
         report();
     }
 
@@ -4289,6 +4291,103 @@ public:
         return race_ && race_->viewing() && !paused_ && !replay_paused_ && !results_shown();
     }
     bool back_is_start() const override { return playing(); } // (Android's back while driving: the pause, never the reverse gear)
+
+    PublishedRace publisher_state(App& app) const {
+        PublishedRace out;
+        if (!race_) return out;
+        const RaceWorld& world = race_->world();
+        const race::RaceFlow& flow = race_->shown_flow();
+        const std::span<const race::CarState> states = race_->shown();
+        const bool replay = race_->replaying() || saved_replay_;
+        out.mode = replay ? "replay" : (demo_ || race_->demonstrating()) ? "demonstration" : online_ ? "online" : "live";
+        out.sequence = sequence_.empty() ? setup_.sequence : sequence_;
+        out.course_label = world.setup().course;
+        out.course_name = course_title(app, out.course_label);
+        out.event_label = setup_.race;
+        out.paused = paused_ || replay_paused_ || photo_ != nullptr || free_photo_ != nullptr || pit_open_;
+        out.started = flow.steps_since_start() >= 0;
+        out.finished = flow.everyone_finished();
+        out.laps = flow.setup().laps;
+        out.elapsed_ms = flow.time_ms();
+        out.time_limit_ms = flow.setup().limit_ms;
+        if (flow.car_count()) {
+            out.player_index = 0;
+            out.player_place = flow.place(0);
+            out.player_lap = flow.lap_shown(0);
+        }
+
+        const size_t count = std::min({states.size(), flow.car_count(), world.car_count()});
+        out.cars.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            const race::CarState& state = states[i];
+            const race::RaceFlow::CarRecord& record = flow.car(i);
+            PublishedRaceCar car;
+            car.index = int(i);
+            car.label = world.car_label(i);
+            car.name = world.car_name(i);
+            if (i < world.setup().entries.size()) {
+                car.grid_place = world.setup().entries[i].grid_place;
+                car.paint = world.setup().entries[i].paint;
+            }
+            car.place = flow.place(i);
+            car.lap = flow.lap_shown(i);
+            car.laps_completed = record.laps_done;
+            car.crossing_count = record.counter;
+            car.gear = state.gear;
+            car.finished = record.finished;
+            car.rolling_start_held = state.rolling;
+            car.clutch_closed = state.clutch_closed;
+            car.brake_lamps = state.brake_lamps;
+            car.reverse_lamps = state.reverse_lamps;
+            car.current_lap_ms = flow.lap_ms(i);
+            car.last_lap_ms = record.last_lap_ms;
+            car.best_lap_ms = record.best_lap_ms;
+            car.finish_time_ms = record.finished ? flow.run_ms(i) : -1;
+            car.course_distance_m = state.course_v;
+            car.total_distance_m = float(record.counter) * world.lap_length() + state.course_v;
+            car.position_m = {state.position.x, state.position.y, state.position.z};
+            car.velocity_m_s = {state.velocity.x, state.velocity.y, state.velocity.z};
+            car.forward = {state.forward.x, state.forward.y, state.forward.z};
+            car.right = {state.right.x, state.right.y, state.right.z};
+            car.up = {state.up.x, state.up.y, state.up.z};
+            car.speed_m_s = state.speed;
+            car.engine_rpm = state.engine_rpm;
+            car.throttle = state.throttle;
+            car.brake = state.brake;
+            car.steer = state.steer;
+            car.contact = state.contact;
+            car.contact_kind = state.contact_kind;
+            car.contact_car = state.contact_car;
+            if (!replay && world.counts_fuel()) car.fuel_l = world.fuel(i), car.tank_l = world.tank(i);
+            if (!replay) {
+                car.pit_stage = world.pit_stage(i);
+                car.pit_stops = world.pit_stops(i);
+                car.pit_requested = world.pit_requested(i);
+                car.penalty_seconds = world.penalty_seconds(i);
+            }
+            for (size_t w = 0; w < 4; ++w) {
+                const race::WheelState& wheel = state.wheels[w];
+                PublishedWheel& published = car.wheels[w];
+                published.center_m = {wheel.center.x, wheel.center.y, wheel.center.z};
+                published.steer_rad = wheel.steer;
+                published.spin_rad = wheel.spin;
+                published.spin_rate_rad_s = wheel.spin_rate;
+                published.travel_m = wheel.travel;
+                published.slip = wheel.slip;
+                published.slip_angle_rad = wheel.slip_angle;
+                published.slip_ratio = wheel.slip_ratio;
+                published.brake_heat = wheel.brake_heat;
+                published.on_ground = wheel.on_ground;
+                if (!replay && world.wears_tires()) {
+                    published.tire_wear = float(world.tire_level(i, int(w)));
+                    published.tire_wear_available = true;
+                }
+            }
+            out.cars.push_back(std::move(car));
+        }
+        return out;
+    }
+
     // The Discord status (app/presence.h): the kind of run and the course, the car, the lap and the place.
     bool presence(App& app, net::PresenceText& t) override {
         if (!race_) return false;
@@ -4308,6 +4407,18 @@ public:
     void update(App& app, double dt) override {
         // (The time from the last frame's drawing to this update: its present and the events.)
         if (render_end_ns_) outside_ns_ = SDL_GetTicksNS() - render_end_ns_;
+        if (race_ && !editor_) {
+            const race::RaceFlow& flow = race_->shown_flow();
+            const std::string mode = race_->replaying() || saved_replay_ ? "replay" : (demo_ || race_->demonstrating()) ? "demonstration" : online_ ? "online" : "live";
+            const std::string sequence = sequence_.empty() ? setup_.sequence : sequence_;
+            const std::string& course = race_->world().setup().course;
+            const bool paused = paused_ || replay_paused_ || photo_ != nullptr || free_photo_ != nullptr || pit_open_;
+            if (app.publishers().race_update_due(mode, course, sequence, paused, flow.steps_since_start() >= 0, flow.everyone_finished()))
+                app.publishers().publish_race(publisher_state(app));
+        } else {
+            app.publishers().clear_race();
+        }
+        app.publishers().clear_sale_car();
         const MenuInput& m = app.menu();
         if (editor_) return update_camera_editor(app, dt);
         if (race_) {
