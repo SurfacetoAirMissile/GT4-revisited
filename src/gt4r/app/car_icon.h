@@ -30,19 +30,19 @@ public:
     ~CarIcon() {
         if (texture_) SDL_DestroyTexture(texture_);
     }
-    // Drawn kHeight tall in its own shape with its top left at (x, y); the width drawn, 0 when there is none.
-    float draw(App& app, const std::string& label, float x, float y) {
+    // Drawn `height` tall in its own shape with its top left at (x, y); the width drawn, 0 when there is none.
+    float draw(App& app, const std::string& label, float x, float y, float height = kHeight) {
         if (label != label_) load(app, label);
         if (!texture_) return 0;
-        const float w = width();
-        const SDL_FRect at{x, y, w, kHeight};
+        const float w = width(height);
+        const SDL_FRect at{x, y, w, height};
         SDL_RenderTexture(app.renderer(), texture_, nullptr, &at);
         return w;
     }
-    // Its width at kHeight for `label` (loaded), 0 when there is none.
-    float width(App& app, const std::string& label) {
+    // Its width at `height` for `label` (loaded), 0 when there is none.
+    float width(App& app, const std::string& label, float height = kHeight) {
         if (label != label_) load(app, label);
-        return texture_ ? width() : 0;
+        return texture_ ? width(height) : 0;
     }
 
 private:
@@ -50,7 +50,7 @@ private:
     SDL_Texture* texture_ = nullptr;
     u32 width_ = 0, height_ = 0;
 
-    float width() const { return kHeight * float(width_) / float(height_); }
+    float width(float height) const { return height * float(width_) / float(height_); }
     void load(App& app, const std::string& label) {
         label_ = label;
         if (texture_) SDL_DestroyTexture(texture_);

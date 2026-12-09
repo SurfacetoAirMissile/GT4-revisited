@@ -8,6 +8,7 @@
 // course wanted (Lobby::want_race): the race loads once every player is ready and every car races on every machine.
 
 #include "gt4r/app/car_picker.h"
+#include "gt4r/app/car_icon.h"
 #include "gt4r/app/online.h"
 #include "gt4r/app/live_publishers.h"
 
@@ -27,6 +28,7 @@
 #include "net/socket.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
@@ -112,6 +114,17 @@ public:
     std::optional<std::string> take_discord_join() override { return discord_status().take_join(); }
 
 private:
+    struct CarPowerCache {
+        net::CarChoice choice;
+        std::string course;
+        std::optional<net::CarPerformance> performance;
+    };
+    struct CarIconCacheEntry {
+        CarIcon icon;
+        std::string label;
+        u64 last_used = 0;
+    };
+
     struct Page {
         enum : int { Courses = kFirstSidePage, CarRules, Tires };
     };
@@ -301,11 +314,12 @@ private:
             break;
         case kCar: {
             const std::string problem = ready_problem();
+            const bool can_cycle_garage = l.host_member().limits.garage_cars && !garage_.empty();
             r = gt3r::lobby_row_of(kCar, "Change car", car_text(), !ready_, !ready_,
                                    !problem.empty()              ? problem
                                    : ready_                      ? "Unready to change your car"
-                                   : usable_garage().empty() ? "{Cross}: choose a car"
-                                                             : "{Cross}: choose a car   {Left/Right}: your garage's cars");
+                                   : !can_cycle_garage          ? "{Cross}: choose a car"
+                                                               : "{Cross}: choose a car   {Left/Right}: your garage's cars");
             r.hint_color = problem.empty() ? colors::kDim : colors::kBad;
             break;
         }
@@ -426,6 +440,11 @@ private:
             gt3r::draw_paint_chip(ui, value_x + (arrows ? 12 : 0), y - 1, 18, 9, u32(c[0]) | u32(c[1]) << 8 | u32(c[2]) << 16, false);
         }
     }
+    void draw_focused_row(Ui& ui, int id) override {
+        if (id != kCar) return;
+        draw_car_strip(ui);
+    }
+    bool focused_row_replaces_cards(int id) const override { return id == kCar; }
     std::string car_warning() override { return net::lobby().session().joined() ? ready_problem() : ""; }
     std::string car_card_name() const override { return car_text(); }
 
@@ -689,6 +708,84 @@ private:
     std::string car_text() const {
         if (choice_.label.empty()) return "";
         return (choice_.garage ? "Garage: " : "") + (cars_ ? cars_->name(choice_.label) : choice_.label);
+    }
+    std::optional<net::CarPerformance> car_preview_performance() {
+        const std::string course = shown_course();
+        for (const CarPowerCache& cached : car_power_cache_)
+            if (cached.choice.label == choice_.label && cached.choice.garage == choice_.garage && cached.course == course &&
+                (!choice_.garage || (cached.choice.equipment.bytes == choice_.equipment.bytes && cached.choice.condition == choice_.condition)))
+                return cached.performance;
+
+        std::optional<net::CarPerformance> performance;
+        if (net::Lobby& l = net::lobby(); l.performance_of) performance = l.performance_of(choice_, course);
+        if (car_power_cache_.size() == 32) car_power_cache_.erase(car_power_cache_.begin());
+        car_power_cache_.push_back({choice_, course, performance});
+        return performance;
+    }
+    void draw_car_strip(Ui& ui) {
+        const net::Lobby& l = net::lobby();
+        const int garage_count = l.host_member().limits.garage_cars ? int(garage_.size()) : 0;
+        const bool current_extra = choice_.garage && (garage_at_ < 0 || garage_at_ >= garage_count);
+        const int count = 1 + garage_count + (current_extra ? 1 : 0);
+        const int selected = current_extra ? 0 : choice_.garage ? garage_at_ + 1 : 0;
+        const std::string& disc_car = disc_label_.empty() ? choice_.label : disc_label_;
+        auto label_at = [&](int index) -> const std::string& {
+            if (current_extra) {
+                if (index == 0) return choice_.label;
+                --index;
+            }
+            if (index == 0) return disc_car;
+            return garage_[size_t(index - 1)].choice.label;
+        };
+
+        gt3r::OnlineLobby::lobby_panel(ui, {28, 193, 284, 81}, kRed);
+        ui.text(35, 198, "AVAILABLE CARS", colors::kText);
+        ui.text_right(305, 198, std::to_string(selected + 1) + " / " + std::to_string(count), colors::kDim);
+
+        constexpr int kMaxVisible = 5;
+        constexpr float kStep = 58, kCenterX = 170, kBottom = 240;
+        const int visible = std::min(count, kMaxVisible);
+        const int selected_slot = visible / 2;
+        const int first_offset = -selected_slot;
+        for (int slot = 0; slot < visible; ++slot) {
+            const int offset = first_offset + slot;
+            const int index = (selected + offset + count) % count;
+            const bool hot = index == selected;
+            const float center_x = kCenterX + float(slot - selected_slot) * kStep;
+            const float height = hot ? 32.0f : 23.0f;
+            if (hot) {
+                ui.fill_round(center_x - 34, 205, 68, 38, 3, kRed.fill);
+                ui.frame_round(center_x - 34, 205, 68, 38, 3, 1, kRed.edge);
+            }
+            const std::string& label = label_at(index);
+            CarIcon& icon = car_strip_icon(label);
+            const float width = icon.width(app_, label, height);
+            if (width > 0)
+                icon.draw(app_, label, center_x - width / 2, kBottom - height, height);
+        }
+
+        const std::string name = cars_ ? cars_->name(choice_.label) : choice_.label;
+        const std::optional<net::CarPerformance> performance = car_preview_performance();
+        const std::string power = performance && performance->power_ps > 0
+                                      ? std::to_string(int(performance->power_ps * power_factor_ + 0.5f)) + " " + power_name_
+                                      : "-- " + power_name_;
+        ui.text_center_in(kCenterX - 56, 112, 244, Ui::clip(name, 108), colors::kText);
+        ui.text_center_in(kCenterX - 56, 112, 255, power, colors::kAccent);
+    }
+    CarIcon& car_strip_icon(const std::string& label) {
+        ++car_icon_clock_;
+        for (CarIconCacheEntry& entry : car_strip_icons_)
+            if (entry.label == label) {
+                entry.last_used = car_icon_clock_;
+                return entry.icon;
+            }
+        CarIconCacheEntry& entry = *std::min_element(car_strip_icons_.begin(), car_strip_icons_.end(),
+                                                      [](const CarIconCacheEntry& a, const CarIconCacheEntry& b) {
+                                                          return a.last_used < b.last_used;
+                                                      });
+        entry.label = label;
+        entry.last_used = car_icon_clock_;
+        return entry.icon;
     }
     const std::vector<CarCatalog::Paint>* paints_of(const std::string& label) {
         if (!cars_ || label.empty() || !cars_->find(label)) return nullptr;
@@ -972,6 +1069,9 @@ private:
     net::LobbyLimits limits_;
     net::CarChoice choice_;
     std::optional<PublishedRace> lobby_snapshot_;
+    std::array<CarIconCacheEntry, 8> car_strip_icons_;
+    u64 car_icon_clock_ = 0;
+    std::vector<CarPowerCache> car_power_cache_;
     std::string disc_label_; // the disc car last chosen, while a garage car is
     u8 disc_paint_ = 0;
     int disc_tire_ = -1;

@@ -407,6 +407,10 @@ SESSION) with this game's side on our lobby records (`net/lobby.*`): each player
 the session's car info (`Session::set_car_info`, which the host passes on, to players who join later too). In a race the
 block carries the car's service after the record ("Service" above). Nothing is added to the shared engine's protocol.
 
+When *Change car* is focused, the YOUR CAR preview shows a strip of the disc car and the garage cars that Left / Right can
+cycle through. The selected car is larger and its power is shown below in the player's chosen power unit. The strip uses
+the menu's small car icons; it shows the car's default paint, including for a garage car in another color.
+
 - **Readiness and the start.** A record's sequence is 8 when its player is ready (with its car), else 2. The host's
   *Start race* puts its own record at 8 and wants the race on the course chosen (`Lobby::want_race`): it loads once every
   player is ready in this round and every car races on every machine (`Lobby::waiting_for`, `car_problem`). After a race

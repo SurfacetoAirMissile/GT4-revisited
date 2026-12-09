@@ -432,9 +432,10 @@ Gran Turismo 4: Prologue has no such race. Leaving the lobby goes back to where 
    kinds, or one alone for everybody. Everyone else sees them.
 3. Your car: Cross on *Change car* opens the car picker; Left and Right step through your saved game's garage cars, which
    race with their parts, settings and condition. Then its color, its tires (Left and Right step through the kinds the car
-   has that the host allows; a garage car keeps the tires it has), the transmission and the aids. A car the host's rules do
-   not allow, its tires included, is marked, and you cannot ready up with it. On a dirt or snow course every car races on
-   dirt or snow tires.
+   has that the host allows; a garage car keeps the tires it has), the transmission and the aids. While *Change car* is
+   focused, the preview shows the disc car and garage cars you can cycle through, with the selected car larger and its
+   power below in your chosen unit. A car the host's rules do not allow, its tires included, is marked, and you cannot
+   ready up with it. On a dirt or snow course every car races on dirt or snow tires.
 4. Each guest readies up; the host's *Start race* begins once everyone is ready and every car races on every copy (a car
    another copy's disc builds differently is named). *Remove a player* is the host's.
 5. The race goes on for nobody's pause: Start opens a window to leave it. The names stand over the cars, the map has the
