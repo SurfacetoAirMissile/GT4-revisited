@@ -872,6 +872,7 @@ private:
         const net::RaceCar& mine = online.cars[size_t(online.ours)];
         start.car = mine.label, start.paint = int(mine.paint), start.cars = int(online.cars.size()), start.laps = online.rules.laps;
         start.online = std::make_shared<const net::OnlineRace>(std::move(online));
+        start.online_game = &rt_;
         start.options = rt_.game().options;
         if (audio::AppSound* sound = app_.sound()) sound->menu().stop_music(), sound->menu().stop_stream();
         try {

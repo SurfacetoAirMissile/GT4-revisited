@@ -32,7 +32,7 @@ public:
     // The pause window. `host`: leaving ends the race for everyone once nobody races.
     void draw_pause(Ui& ui, bool host, bool leaving);
     // Under the results: what they wait for, and the keys.
-    void draw_results_hint(Ui& ui, const net::NetRace& net, bool host);
+    void draw_results_hint(Ui& ui, const net::NetRace& net, bool host, const std::string& payout);
     // A race left before its end: the others' list, until the host goes back.
     void draw_left(Ui& ui, const net::NetRace& net, bool host);
 

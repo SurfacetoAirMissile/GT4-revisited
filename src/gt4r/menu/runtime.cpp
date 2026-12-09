@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 
 namespace gt4r::menu {
 
@@ -978,6 +979,28 @@ void Runtime::update() {
     } else if (!warmed_ && running_.empty() && events_.empty()) {
         warmed_ = warm_while_idle(*this);
     }
+}
+
+std::optional<Runtime::OnlineCreditAward> Runtime::award_online_credits(s64 credits) {
+    if (credits <= 0 || !game_->valid_game_data || is_prologue()) return std::nullopt;
+    const auto add = [](s64 value, s64 amount) {
+        return value > std::numeric_limits<s64>::max() - amount ? std::numeric_limits<s64>::max() : value + amount;
+    };
+    game_->money = add(game_->money, credits);
+    game_->total_prize_money = add(game_->total_prize_money, credits);
+    game_->need_save = true;
+    autosave_due_ = true;
+
+    OnlineCreditAward award;
+    if (config_.console_card) {
+        award.save_note = "save from the memory-card menu to keep these credits";
+    } else {
+        award.save_note = save_game_now(*this);
+        award.saved = award.save_note.empty();
+    }
+    note("online battle: awarded " + std::to_string(credits) + " credits" +
+         (award.saved ? " and wrote the save" : "; save not written: " + award.save_note));
+    return award;
 }
 
 bool Runtime::settle(int max_frames) {

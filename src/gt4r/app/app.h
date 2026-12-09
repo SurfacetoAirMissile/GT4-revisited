@@ -494,6 +494,8 @@ struct RaceStart {
     // An online race the lobby loaded (net/online_race.h): its cars, rules and places in place of the fields above, and the
     // game's options (menu::GameState::options; empty: a new game's).
     std::shared_ptr<const net::OnlineRace> online;
+    // The running menu game whose save receives an online race's credits payout (null for scripted races).
+    menu::Runtime* online_game = nullptr;
     std::map<std::string, std::variant<s32, float, std::string>> options;
     // Each entry's start place (0 the front) by the entry's number, 0 the player's (Quick race's custom race); empty: the race's own.
     std::vector<int> grid_slots;

@@ -299,6 +299,25 @@ laps apart, once one has finished, before the first state, after its player left
 | Connection lost | our car races on alone | the race ends |
 | Plausibility | speed, jumps, acceleration and motion of the others' cars by the engine's checks, reported to the host | none |
 
+### Online credits payout
+
+An online battle started from the lobby records the local player's car from `OnlineRace::cars[ours]` and uses the race-built
+performance of every car. A completed race awards credits only when an active Gran Turismo 4 save is loaded; leaving before the
+player finishes, missing performance data, or an invalid placing awards nothing. The reward is credited once when the local
+player finishes, using the place at that finish:
+
+```
+car performance = power_ps / mass_kg
+field factor = clamp(mean(car performance for every entrant) / local car performance, 0.8, 1.4)
+placement factor = clamp((entrant count - place + 1) / entrant count, 0.5, 1.0)
+credits = round(5,000 * field factor * placement factor)
+```
+
+The power and mass come from the cars as they were built for that race, so garage equipment and host power limits are included.
+The active save's credits and total prize credits increase by the award. A data-folder save is written immediately; if that write
+fails, or when using console-card mode, the results line says that the payout still needs to be saved. This is local save behavior;
+it adds no network messages or server-side validation.
+
 ### The steps and the picture
 
 Steps run by the machines' shared clock (`NetRace::steps`, the engine's `FixedStep::follow`): a

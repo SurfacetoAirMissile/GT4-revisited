@@ -90,6 +90,7 @@
 #include "gt4r/menu/runtime.h"
 #include "gt4r/net/net_race.h"
 #include "gt4r/net/online_race.h"
+#include "gt4r/net/online_payout.h"
 #include "race/controls.h"
 #include "race/race_audio.h"
 #include "race/interp.h"
@@ -114,6 +115,15 @@ namespace gt4r {
 namespace {
 
 namespace render = gt3r::render;
+
+std::string grouped_credits(s64 credits) {
+    std::string value = std::to_string(credits);
+    for (size_t at = value.size(); at > 3;) {
+        at -= 3;
+        value.insert(at, ",");
+    }
+    return value;
+}
 
 // A license test's sequence: Gran Turismo 4's "license", Prologue's "license_race".
 bool is_license(const std::string& sequence) { return sequence == "license" || sequence == "license_race"; }
@@ -3955,6 +3965,7 @@ public:
             setup_.cars = std::clamp(chosen->cars, 1, 16), setup_.laps = db::event_laps(chosen->laps);
             setup_.scripted = true;
             from_menus_ = true;
+            online_game_ = chosen->online_game;
             // GT4R_AUTODRIVE=1: the computer drives the player's car in every race the menus start (scripted
             // play through Gran Turismo mode, license tests included).
             if (const char* e = SDL_getenv("GT4R_AUTODRIVE"); e && *e == '1') setup_.auto_drive = true;
@@ -4434,6 +4445,7 @@ public:
         if (!playing()) feedback_.stop(app.input(), 0);
         if (online_) {
             online_->frame(dt);
+            maybe_award_online_payout();
             online_ui_.frame(*online_, dt);
             if (online_->over()) return app.pop(); // (the host is back in its lobby)
             if (online_left_) { // (the race left, its others still on: until the host goes back)
@@ -4929,7 +4941,7 @@ public:
         if (online_) {
             const bool host = gt3r::net::online().is_host();
             if (online_left_) online_ui_.draw_left(ui, *online_, host);
-            else if (results_shown()) online_ui_.draw_results_hint(ui, *online_, host);
+            else if (results_shown()) online_ui_.draw_results_hint(ui, *online_, host, online_payout_message_);
             else if (setup_.hud) {
                 std::vector<int> places;
                 for (size_t i = 0; i < race_->world().car_count(); ++i) places.push_back(race_->flow().place(i));
@@ -6891,6 +6903,45 @@ private:
         ui.text_center(y + h + 4, Ui::expand_prompts("{Cross}: OK"), colors::kDim);
     }
 
+    void maybe_award_online_payout() {
+        if (online_payout_attempted_ || !online_ || !race_ || !race_->flow().player_finished()) return;
+        online_payout_attempted_ = true;
+        const std::string car_label = !setup_.car.empty() ? setup_.car : race_->entry(0).label;
+
+        std::vector<net::VehiclePerformance> performance;
+        performance.reserve(race_->world().car_count());
+        for (size_t i = 0; i < race_->world().car_count(); ++i) {
+            const std::optional<RacePerformance> performance_data = race_->world().car_performance(i);
+            if (!performance_data) {
+                online_payout_message_ = "Your " + car_label + ": no payout (vehicle performance unavailable)";
+                LOG_WARN("Online payout: performance unavailable for car %zu", i);
+                return;
+            }
+            performance.push_back({performance_data->power_ps, performance_data->mass_kg});
+        }
+
+        const int place = race_->flow().place(0);
+        const std::optional<net::OnlinePayout> payout = net::online_payout(performance, 0, place);
+        if (!payout) {
+            online_payout_message_ = "Your " + car_label + ": no payout (race performance or placing invalid)";
+            LOG_WARN("Online payout: invalid performance or placing for %s", car_label.c_str());
+            return;
+        }
+
+        const std::optional<menu::Runtime::OnlineCreditAward> award = online_game_ ? online_game_->award_online_credits(payout->credits) : std::nullopt;
+        if (!award) {
+            online_payout_message_ = "Your " + car_label + " finished " + std::to_string(place) + "; no active GT4 save for payout";
+            LOG_INFO("Online payout: %s finished %d of %d; no active GT4 save", car_label.c_str(), place, payout->field_size);
+            return;
+        }
+
+        online_payout_message_ = "Your " + car_label + " earned " + grouped_credits(payout->credits) + " Cr. (place " + std::to_string(place) + ")";
+        if (!award->saved) online_payout_message_ += " - not saved: " + award->save_note;
+        LOG_INFO("Online payout: %s, place %d/%d, %.4f PS/kg vs field %.4f PS/kg, factor %.3f, %lld credits",
+                 car_label.c_str(), payout->place, payout->field_size, payout->player_power_to_weight, payout->field_power_to_weight,
+                 payout->field_factor, static_cast<long long>(payout->credits));
+    }
+
     // Prologue's license tests that start on the move: the player's car from its row, the others' from the test's case.
     void prologue_test_start(App& app) {
         setup_.test_starts.clear();
@@ -7221,12 +7272,15 @@ private:
         }
     }
     menu::Runtime* menus_ = nullptr;    // the race's menus run on these (from the menus that asked)
+    menu::Runtime* online_game_ = nullptr; // the save that receives an online race's credits payout
     OptionsTiles options_tiles_;        // the Options' Screen and Settings tiles there
     std::unique_ptr<menu::Runtime> own_menus_; // a scripted run's
     std::string sequence_;              // the race sequence ("single_race")
     std::unique_ptr<MenuPainter> painter_;
     std::vector<u32> replay_picture_; // the run's, for a saved replay (replay_picture.h)
     bool quick_ = false, option_ = false, car_settings_ = false, spectator_ = false;
+    bool online_payout_attempted_ = false;
+    std::string online_payout_message_;
     double clock_ = 0;
     gt3r::race::FramePacer pacer_;
     Uint64 step_ns_ = 0, last_frame_ns_ = 0, render_end_ns_ = 0, outside_ns_ = 0;

@@ -93,11 +93,15 @@ void OnlineRaceUi::draw_pause(Ui& ui, bool host, bool leaving) {
     }
 }
 
-void OnlineRaceUi::draw_results_hint(Ui& ui, const net::NetRace& net, bool host) {
+void OnlineRaceUi::draw_results_hint(Ui& ui, const net::NetRace& net, bool host, const std::string& payout) {
     std::string line;
     if (net.lost()) line = "The connection was lost.   {Cross}: back to the menus";
     else if (net.all_done()) line = host ? "{Cross}: everyone back to the lobby" : "The host takes everyone back to the lobby.   {Cross}: wait in the menus";
     else line = "Still racing: " + racing_names(net) + (host ? "   {Square}: end the race now" : "   {Cross}: wait in the menus");
+    if (!payout.empty()) {
+        ui.fill(0, Ui::kHeight - 36, ui.width(), 18, Color{0, 0, 0, 170});
+        ui.text_center(Ui::kHeight - 31, Ui::clip(payout, ui.width() - 24), colors::kAccent);
+    }
     ui.fill(0, Ui::kHeight - 18, ui.width(), 18, Color{0, 0, 0, 170});
     ui.text_center(Ui::kHeight - 14, line, colors::kText);
 }
@@ -116,7 +120,7 @@ void OnlineRaceUi::draw_left(Ui& ui, const net::NetRace& net, bool host) {
         ui.text(x + 14, ry, cars[i].player, cars[i].ours ? colors::kAccent : colors::kText);
         ui.text_right(x + w - 14, ry, cars[i].finished ? race::format_lap_time(cars[i].time_units / 3) : cars[i].retired ? std::string("out") : std::string("racing"), colors::kDim);
     }
-    draw_results_hint(ui, net, host);
+    draw_results_hint(ui, net, host, {});
 }
 
 } // namespace gt4r

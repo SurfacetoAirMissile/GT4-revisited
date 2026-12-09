@@ -160,6 +160,10 @@ struct RuntimeConfig {
 class Runtime {
 public:
     using Config = RuntimeConfig;
+    struct OnlineCreditAward {
+        bool saved = false;
+        std::string save_note; // empty when the data-folder save was written
+    };
     explicit Runtime(FileReader read, Config config = {});
     ~Runtime();
 
@@ -222,6 +226,9 @@ public:
     // a championship's grand prize is not in it but in `GrandPrize`; the money itself is the
     // scripts' incMoney).
     s64 race_finished(const RaceResult& result);
+    // Adds credits from a completed online battle to the active GT4 save and writes a data-folder save immediately. Empty when
+    // there is no active GT4 save or the amount is not positive; a console-card save is changed in memory and needs an explicit save.
+    std::optional<OnlineCreditAward> award_online_credits(s64 credits);
     // Starts the project asked for; false when there is none (a race was asked for, or nothing).
     bool advance();
 
