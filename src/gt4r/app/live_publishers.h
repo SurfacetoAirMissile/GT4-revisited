@@ -1,5 +1,7 @@
 #pragma once
 
+#include "formats/json.h"
+
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -194,15 +196,22 @@ public:
     void publish_sale_car(const std::optional<PublishedCar>& car);
     bool race_update_due(std::string_view mode, std::string_view course, std::string_view sequence, bool paused, bool started, bool finished) const;
     void publish_race(const PublishedRace& race, bool force = false);
+    std::optional<std::uint64_t> publish_recent_race(gt3r::json::Value race);
+    bool update_recent_race(std::uint64_t race_number, gt3r::json::Value race);
+    std::uint64_t recent_race_count() const { return recent_total_; }
     void clear_sale_car();
     void clear_race();
     void shutdown();
 
     static std::string serialize_sale_car(const std::optional<PublishedCar>& car, std::int64_t updated_at_unix_ms = 0);
     static std::string serialize_race(const std::optional<PublishedRace>& race, std::int64_t updated_at_unix_ms = 0);
+    static std::string serialize_recent_races(const std::array<std::optional<gt3r::json::Value>, 50>& races,
+                                              std::uint64_t total_races, std::int64_t updated_at_unix_ms = 0);
 
 private:
     bool write_snapshot(const std::string& filename, const std::string& contents);
+    void load_recent_races();
+    bool write_recent_races();
     void write_inactive_snapshots();
 
     std::string directory_;
@@ -217,6 +226,9 @@ private:
     bool last_race_started_ = false;
     bool last_race_finished_ = false;
     bool have_race_identity_ = false;
+    std::array<std::optional<gt3r::json::Value>, 50> recent_races_{};
+    std::uint64_t recent_total_ = 0;
+    bool recent_loaded_ = false, recent_load_failed_ = false;
     std::chrono::steady_clock::time_point sale_written_{};
     std::chrono::steady_clock::time_point race_written_{};
     std::string last_write_error_;

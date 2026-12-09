@@ -3,10 +3,12 @@
 #include "base/file.h"
 #include "base/log.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <locale>
 #include <sstream>
+#include <stdexcept>
 
 namespace gt4r {
 namespace {
@@ -233,6 +235,21 @@ std::string LivePublishers::serialize_race(const std::optional<PublishedRace>& r
     return out + "]}";
 }
 
+std::string LivePublishers::serialize_recent_races(const std::array<std::optional<gt3r::json::Value>, 50>& races,
+                                                   std::uint64_t total_races, std::int64_t updated_at_unix_ms) {
+    if (updated_at_unix_ms == 0) updated_at_unix_ms = unix_ms();
+    gt3r::json::Value out = gt3r::json::Value::empty_object();
+    out.set("schema", gt3r::json::Value::of_string("gt4r.recent-races.v1"));
+    out.set("updated_at_unix_ms", gt3r::json::Value::of_number(double(updated_at_unix_ms)));
+    out.set("capacity", gt3r::json::Value::of_number(50));
+    out.set("total_races", gt3r::json::Value::of_number(double(total_races)));
+    out.set("next_slot", gt3r::json::Value::of_number(double(total_races % races.size())));
+    gt3r::json::Value entries;
+    for (const std::optional<gt3r::json::Value>& race : races) entries.push(race ? *race : gt3r::json::Value{});
+    out.set("races", std::move(entries));
+    return out.dump();
+}
+
 void LivePublishers::configure(std::string data_dir, bool enabled) {
     if (!data_dir.empty() && data_dir.back() != '/' && data_dir.back() != '\\') data_dir.push_back('/');
     directory_ = data_dir + "publishers/";
@@ -241,6 +258,10 @@ void LivePublishers::configure(std::string data_dir, bool enabled) {
     race_active_ = false;
     last_sale_key_.clear();
     have_race_identity_ = false;
+    recent_races_ = {};
+    recent_total_ = 0;
+    recent_loaded_ = false;
+    recent_load_failed_ = false;
     if (enabled) set_enabled(true);
 }
 
@@ -251,6 +272,7 @@ void LivePublishers::set_enabled(bool enabled) {
         enabled_ = false;
         return;
     }
+    load_recent_races();
     enabled_ = true;
     sale_active_ = false;
     race_active_ = false;
@@ -297,6 +319,29 @@ void LivePublishers::publish_race(const PublishedRace& race, bool force) {
     race_written_ = now;
 }
 
+std::optional<std::uint64_t> LivePublishers::publish_recent_race(gt3r::json::Value race) {
+    if (!enabled_ || recent_load_failed_ || !race.is_object()) return std::nullopt;
+    const std::uint64_t number = ++recent_total_;
+    const size_t slot = size_t((number - 1) % recent_races_.size());
+    race.set("race_number", gt3r::json::Value::of_number(double(number)));
+    race.set("slot", gt3r::json::Value::of_number(double(slot)));
+    race.set("finished_at_unix_ms", gt3r::json::Value::of_number(double(unix_ms())));
+    recent_races_[slot] = std::move(race);
+    write_recent_races();
+    return number;
+}
+
+bool LivePublishers::update_recent_race(std::uint64_t race_number, gt3r::json::Value race) {
+    if (!enabled_ || recent_load_failed_ || race_number == 0 || !race.is_object()) return false;
+    const size_t slot = size_t((race_number - 1) % recent_races_.size());
+    if (!recent_races_[slot] || (*recent_races_[slot])["race_number"].number() != double(race_number)) return false;
+    race.set("race_number", gt3r::json::Value::of_number(double(race_number)));
+    race.set("slot", gt3r::json::Value::of_number(double(slot)));
+    race.set("finished_at_unix_ms", (*recent_races_[slot])["finished_at_unix_ms"]);
+    recent_races_[slot] = std::move(race);
+    return write_recent_races();
+}
+
 void LivePublishers::clear_sale_car() {
     if (!enabled_ || !sale_active_) return;
     if (write_snapshot("used-car.json", serialize_sale_car(std::nullopt))) {
@@ -327,6 +372,58 @@ void LivePublishers::write_inactive_snapshots() {
     race_active_ = false;
     last_sale_key_.clear();
     have_race_identity_ = false;
+}
+
+void LivePublishers::load_recent_races() {
+    if (recent_loaded_) return;
+    recent_loaded_ = true;
+    const std::string path = directory_ + "recent-races.json";
+    if (!gt3r::host_path_exists(path)) return;
+    const std::optional<gt3r::Bytes> bytes = gt3r::read_host_file(path);
+    if (!bytes) {
+        recent_load_failed_ = true;
+        LOG_WARN("Publishers: could not read %s; preserving it without writing recent races", path.c_str());
+        return;
+    }
+    try {
+        const std::string text = bytes->empty() ? std::string() : std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+        const gt3r::json::Value root = gt3r::json::Value::parse(text);
+        const gt3r::json::Value& entries = root["races"];
+        const double total = root["total_races"].number(-1);
+        if (root["schema"].string() != "gt4r.recent-races.v1" || root["capacity"].integer() != int(recent_races_.size()) ||
+            !entries.is_array() || entries.size() != recent_races_.size() || total < 0 || total > 9007199254740991.0 || std::floor(total) != total || !std::isfinite(total))
+            throw std::runtime_error("invalid recent-races schema");
+
+        std::array<std::optional<gt3r::json::Value>, 50> loaded{};
+        std::uint64_t largest_number = 0;
+        for (const gt3r::json::Value& entry : entries.items()) {
+            if (entry.is_null()) continue;
+            const double number = entry["race_number"].number(-1);
+            const int slot = entry["slot"].integer(-1);
+            if (!entry.is_object() || number < 1 || number > total || std::floor(number) != number || !std::isfinite(number) || slot < 0 ||
+                size_t(slot) >= loaded.size() || size_t((std::uint64_t(number) - 1) % loaded.size()) != size_t(slot) ||
+                loaded[size_t(slot)])
+                throw std::runtime_error("invalid recent-races entry");
+            loaded[size_t(slot)] = entry;
+            largest_number = std::max(largest_number, std::uint64_t(number));
+        }
+        if (largest_number > std::uint64_t(total)) throw std::runtime_error("invalid recent-races count");
+        recent_races_ = std::move(loaded);
+        recent_total_ = std::uint64_t(total);
+    } catch (const std::exception& e) {
+        const std::string backup = path + ".bad." + std::to_string(unix_ms());
+        if (!gt3r::host_rename(path, backup)) {
+            recent_load_failed_ = true;
+            LOG_WARN("Publishers: invalid %s (%s); could not preserve it, recent races disabled", path.c_str(), e.what());
+            return;
+        }
+        LOG_WARN("Publishers: invalid %s (%s); preserved as %s", path.c_str(), e.what(), backup.c_str());
+    }
+}
+
+bool LivePublishers::write_recent_races() {
+    if (recent_load_failed_) return false;
+    return write_snapshot("recent-races.json", serialize_recent_races(recent_races_, recent_total_));
 }
 
 bool LivePublishers::write_snapshot(const std::string& filename, const std::string& contents) {

@@ -2,6 +2,7 @@
 
 #include "base/file.h"
 #include "gt4r/app/live_publishers.h"
+#include "gt4r/app/recent_race_data.h"
 #include "gt4r/app/sale_car_publisher.h"
 #include "gt4r/formats/course/course_file.h"
 #include "gt4r/net/car_choice.h"
@@ -257,6 +258,80 @@ TEST(live_publishers_race_update_cadence) {
     CHECK(publishers.race_update_due("live", "tsukuba", "arcade", true, false, false));
     publishers.shutdown();
     std::filesystem::remove_all(root);
+}
+
+TEST(live_publishers_recent_races_ring_and_reload) {
+    const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / ("gt4r-publishers-recent-" + std::to_string(unique));
+    LivePublishers publishers;
+    publishers.configure(root.string() + "/", true);
+
+    for (int i = 1; i <= 51; ++i) {
+        gt3r::json::Value record = gt3r::json::Value::empty_object();
+        record.set("event_kind", gt3r::json::Value::of_string("single_race"));
+        record.set("test_marker", gt3r::json::Value::of_number(i));
+        CHECK(publishers.publish_recent_race(std::move(record)) == std::optional<std::uint64_t>(std::uint64_t(i)));
+    }
+    CHECK(publishers.recent_race_count() == 51);
+
+    const std::string path = publishers.directory() + "recent-races.json";
+    gt3r::json::Value root_json = gt3r::json::Value::parse(read_text(path));
+    CHECK(root_json["schema"].string() == "gt4r.recent-races.v1");
+    CHECK(root_json["capacity"].integer() == 50);
+    CHECK(root_json["total_races"].number() == 51);
+    CHECK(root_json["next_slot"].integer() == 1);
+    CHECK(root_json["races"].size() == 50);
+    CHECK(root_json["races"][0]["race_number"].number() == 51);
+    CHECK(root_json["races"][0]["test_marker"].number() == 51);
+    CHECK(root_json["races"][1]["race_number"].number() == 2);
+
+    LivePublishers reloaded;
+    reloaded.configure(root.string() + "/", false);
+    CHECK(reloaded.recent_race_count() == 0);
+    reloaded.set_enabled(true);
+    CHECK(reloaded.recent_race_count() == 51);
+    gt3r::json::Value next = gt3r::json::Value::empty_object();
+    next.set("event_kind", gt3r::json::Value::of_string("online_battle"));
+    CHECK(reloaded.publish_recent_race(std::move(next)) == std::optional<std::uint64_t>(52));
+    gt3r::json::Value final_update = gt3r::json::Value::empty_object();
+    final_update.set("event_kind", gt3r::json::Value::of_string("single_race"));
+    final_update.set("results_complete", gt3r::json::Value::parse("true"));
+    CHECK(reloaded.update_recent_race(51, std::move(final_update)));
+    root_json = gt3r::json::Value::parse(read_text(path));
+    CHECK(root_json["races"][0]["race_number"].number() == 51);
+    CHECK(root_json["races"][0]["results_complete"].boolean());
+    CHECK(root_json["races"][1]["race_number"].number() == 52);
+
+    reloaded.set_enabled(false);
+    const std::string before = read_text(path);
+    gt3r::json::Value disabled = gt3r::json::Value::empty_object();
+    CHECK(!reloaded.publish_recent_race(std::move(disabled)));
+    CHECK(read_text(path) == before);
+    std::filesystem::remove_all(root);
+}
+
+TEST(recent_race_equipment_and_lap_average) {
+    sim::Equipment equipment;
+    equipment.set_part(sim::Equipment::Engine, db::part_id(12, 123));
+    equipment.set_h(sim::Equipment::FinalDrive, 3220);
+    equipment.set_b(sim::Equipment::PowerPct, 104);
+    const gt3r::json::Value data = recent_race_data::equipment(equipment, nullptr, "test_car");
+    CHECK(data["equipment_hex"].string().size() == sim::Equipment::kSize * 2);
+    CHECK(data["settings"]["final_drive_x1000"].number() == 3220);
+    CHECK(data["settings"]["power_percent"].number() == 104);
+    CHECK(data["parts"].size() == recent_race_data::kEquipmentParts.size());
+    bool found_engine = false;
+    for (const gt3r::json::Value& part : data["parts"].items())
+        if (part["slot"].string() == "engine") {
+            found_engine = true;
+            CHECK(part["installed"].boolean());
+            CHECK(part["part"]["table_id"].number() == 12);
+            CHECK(part["part"]["row_id"].number() == 123);
+            CHECK(part["changed_from_stock"].is_null());
+        }
+    CHECK(found_engine);
+    CHECK(recent_race_data::average_lap_ms(180000, 3) == std::optional<double>(60000.0));
+    CHECK(!recent_race_data::average_lap_ms(180000, 0));
 }
 
 TEST(live_publishers_are_opt_in) {

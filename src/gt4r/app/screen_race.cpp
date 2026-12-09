@@ -31,6 +31,7 @@
 #include "gt4r/app/race_world.h"
 #include "gt4r/app/world_record.h"
 #include "gt4r/app/race_vr.h"
+#include "gt4r/app/recent_race_data.h"
 #include "gt4r/audio/app_sound.h"
 #include "gt4r/audio/race_playlist.h"
 #include "gt4r/audio/race_sound.h"
@@ -38,6 +39,8 @@
 
 #include "base/log.h"
 #include "gt4r/formats/db/race_labels.h"
+#include "gt4r/formats/db/car_parts.h"
+#include "formats/json.h"
 #include "gt4r/formats/course/course_file.h"
 #include "gt4r/formats/course/runway_gtrw.h"
 #include "gt4r/input/player_controls.h"
@@ -66,6 +69,7 @@
 #include "gt4r/race/sections.h"
 #include "gt4r/sim/program_prologue.h"
 #include "gt4r/sim/quick_tune.h"
+#include "gt4r/sim/session.h"
 #include "gt4r/sim/race_rules.h"
 #include "gt4r/sim/race_tires.h"
 #include "gt4r/race/start_camera.h"
@@ -108,6 +112,7 @@
 #include <array>
 #include <optional>
 #include <map>
+#include <type_traits>
 #include <variant>
 
 namespace gt4r {
@@ -128,6 +133,21 @@ std::string grouped_credits(s64 credits) {
 // A license test's sequence: Gran Turismo 4's "license", Prologue's "license_race".
 bool is_license(const std::string& sequence) { return sequence == "license" || sequence == "license_race"; }
 using RVec = render::Vec3;
+using Json = gt3r::json::Value;
+
+Json json_bool(bool value) { return Json::parse(value ? "true" : "false"); }
+Json json_number(double value) { return std::isfinite(value) ? Json::of_number(value) : Json{}; }
+template <class T>
+    requires std::is_integral_v<T>
+Json json_number(T value) { return Json::of_number(static_cast<double>(value)); }
+Json json_string(std::string value) { return Json::of_string(std::move(value)); }
+
+template <class Range>
+Json json_numbers(const Range& values) {
+    Json out;
+    for (const auto value : values) out.push(json_number(double(value)));
+    return out;
+}
 
 constexpr float kStep = 1.0f / 60;
 constexpr int kTvView = -1; // the course's replay cameras, after the car's three views
@@ -1014,6 +1034,7 @@ public:
     // `shown`: the time trial's and free run's Demonstration (race mode 4): the player's car driven by the computer, shown as a
     // replay is (race_flow.md "The time trial's and free run's Demonstration").
     void begin_run(bool watched = false, bool demo = false, bool shown = false) {
+        ++run_generation_;
         if (!demo && demo_run_) end_demo();
         live_demo_ = shown;
         start_driving_line(demo && !setup_.demo_run); // (a saved test's run played: a replay, not a demonstration)
@@ -1047,6 +1068,18 @@ public:
         prev_cars_.clear();
         flow_.begin(flow_setup(), world_->cars());
         world_->begin_animations(float(flow_.hold_total()) / 60);
+        lap_times_ms_.clear();
+        run_distance_m_ = peak_speed_m_s_ = peak_engine_rpm_ = peak_lateral_g_ = 0;
+        telemetry_steps_ = throttle_steps_ = brake_steps_ = contact_events_ = gadget_contact_count_ = 0;
+        strongest_contact_ = strongest_gadget_impulse_ = 0;
+        previous_contact_ = false;
+        starting_fuel_l_ = world_->counts_fuel() ? std::optional<float>(world_->fuel(0)) : std::nullopt;
+        starting_nitrous_share_ = world_->nitrous_share(0);
+        starting_tire_wear_available_ = world_->wears_tires();
+        starting_tire_wear_.fill(0);
+        if (starting_tire_wear_available_)
+            for (size_t w = 0; w < starting_tire_wear_.size(); ++w) starting_tire_wear_[w] = world_->tire_level(0, int(w));
+        last_v_ = world_->cars()[0].velocity;
         for (size_t i = 0; i < world_->car_count(); ++i) world_->set_crossings(i, flow_.car(i).counter), world_->set_back_crossings(i, flow_.car(i).back), world_->set_rank(i, flow_.place(i));
         // A recorded free run starts at its lap's line (the recorder's state: the clock two steps on, its times from the line, 0x359D40).
         if (demo && demo_run_ && setup_.solo && !demo_run_->demo.streams.empty())
@@ -1350,6 +1383,7 @@ public:
         const std::span<const race::CarState> cars = world_->cars();
         ++shown_steps_;
         const bool hold = flow_.holding();
+        const bool player_was_finished = flow_.player_finished();
         // A rolling start: the player's car is driven for him until it takes the line.
         auto_drive = auto_drive || flow_.player_finished() || handing_over();
         // The computer drivers (race_world.h) drive their cars; without them the simple driver follows
@@ -1447,6 +1481,7 @@ public:
         // (`pit=1`: the command taken once the race lets the car ask, after its first crossing)
         if (pit_pending_ && !hold) world_->pit_command(0, true), pit_pending_ = !world_->pit_requested(0);
         if (net_) step_online(ev);
+        if (ev.lap_done(0)) lap_times_ms_.push_back(flow_.car(0).last_lap_ms);
         // A car held in its rolling start let go as its start is counted (vf20 0x347928, the license's 0x3F64D0).
         for (const size_t i : ev.started) world_->release_start(i);
         for (size_t i = 0; i < flow_.car_count(); ++i) world_->set_crossings(i, flow_.car(i).counter), world_->set_back_crossings(i, flow_.car(i).back), world_->set_rank(i, flow_.place(i));
@@ -1468,8 +1503,28 @@ public:
             const float ax = (c.velocity.x - last_v_.x) / kStep, ay = (c.velocity.y - last_v_.y) / kStep, az = (c.velocity.z - last_v_.z) / kStep;
             const float g = -(ax * c.right.x + ay * c.right.y + az * c.right.z) / 9.81f;
             lateral_g_ += (std::clamp(g, -4.0f, 4.0f) - lateral_g_) * 0.2f;
-            if (float program = 0; world_->meter_g(0, program)) lateral_g_ = program;
+            float program_g = 0;
+            if (world_->meter_g(0, program_g)) lateral_g_ = program_g;
+            if (!player_was_finished && !hold && flow_.steps_since_start() >= 0) {
+                peak_lateral_g_ = std::max(peak_lateral_g_, std::fabs(g));
+                if (world_->meter_g(0, program_g)) peak_lateral_g_ = std::max(peak_lateral_g_, std::fabs(program_g));
+            }
             last_v_ = c.velocity;
+        }
+        if (!player_was_finished && !hold && flow_.steps_since_start() >= 0) {
+            const race::CarState& player_state = world_->cars()[0];
+            ++telemetry_steps_;
+            run_distance_m_ += std::fabs(player_state.speed) * kStep;
+            peak_speed_m_s_ = std::max(peak_speed_m_s_, std::fabs(player_state.speed));
+            peak_engine_rpm_ = std::max(peak_engine_rpm_, player_state.engine_rpm);
+            if (player_state.throttle >= 0.5f) ++throttle_steps_;
+            if (player_state.brake >= 0.5f) ++brake_steps_;
+            strongest_contact_ = std::max(strongest_contact_, player_state.contact);
+            const bool contact = player_state.contact > 0;
+            if (contact && !previous_contact_) ++contact_events_;
+            previous_contact_ = contact;
+            gadget_contact_count_ += std::max(0, world_->gadget_contacts(0));
+            strongest_gadget_impulse_ = std::max(strongest_gadget_impulse_, world_->gadget_impulse(0));
         }
         if (audio::RaceSound* sound = world_->sound()) {
             if (hold && !demo_lead_) sound->count(flow_.hold_left());
@@ -2470,6 +2525,22 @@ public:
     }
     bool over() const { return over_; }
     const race::RaceFlow& flow() const { return flow_; }
+    std::uint64_t run_generation() const { return run_generation_; }
+    const std::vector<s64>& lap_times_ms() const { return lap_times_ms_; }
+    float run_distance_m() const { return run_distance_m_; }
+    float peak_speed_m_s() const { return peak_speed_m_s_; }
+    float peak_engine_rpm() const { return peak_engine_rpm_; }
+    float peak_lateral_g() const { return peak_lateral_g_; }
+    float throttle_share() const { return telemetry_steps_ ? float(throttle_steps_) / float(telemetry_steps_) : 0; }
+    float brake_share() const { return telemetry_steps_ ? float(brake_steps_) / float(telemetry_steps_) : 0; }
+    int contact_events() const { return contact_events_; }
+    float strongest_contact() const { return strongest_contact_; }
+    int gadget_contact_count() const { return gadget_contact_count_; }
+    float strongest_gadget_impulse() const { return strongest_gadget_impulse_; }
+    const std::optional<float>& starting_fuel_l() const { return starting_fuel_l_; }
+    const std::optional<float>& starting_nitrous_share() const { return starting_nitrous_share_; }
+    bool starting_tire_wear_available() const { return starting_tire_wear_available_; }
+    const std::array<int, 4>& starting_tire_wear() const { return starting_tire_wear_; }
     int mileage() const { return world_->mileage(0); } // (a hybrid's)
     int penalty_seconds() const { return world_->penalty_seconds(0); }
     void rev_marks(float& limit, float& shift) const { world_->rev_marks(0, limit, shift); }
@@ -3774,6 +3845,15 @@ private:
     std::vector<OnlineRaceUi::Label> labels_; // and where its cars are in the picture
     race::ResultBoard board_;
     float distance_ = 0, bspec_distance_ = 0;
+    std::uint64_t run_generation_ = 0;
+    std::vector<s64> lap_times_ms_;
+    float run_distance_m_ = 0, peak_speed_m_s_ = 0, peak_engine_rpm_ = 0, peak_lateral_g_ = 0;
+    std::uint32_t telemetry_steps_ = 0, throttle_steps_ = 0, brake_steps_ = 0;
+    int contact_events_ = 0, gadget_contact_count_ = 0;
+    float strongest_contact_ = 0, strongest_gadget_impulse_ = 0;
+    bool previous_contact_ = false, starting_tire_wear_available_ = false;
+    std::optional<float> starting_fuel_l_, starting_nitrous_share_;
+    std::array<int, 4> starting_tire_wear_{};
     int shown_steps_ = 0; // since the run began, its hold included
     int hand_over_step_ = -1; // the run's step of a free run's hand-over (its START), for its replay; -1 none
     bool built_ = false, last_race_ = false, license_sounded_ = false; // (the race's music: a series' last race, a test's result heard)
@@ -4273,6 +4353,7 @@ public:
     }
     ~RaceScreen() override {
         feedback_.stop(app_.input(), 0);
+        update_recent_race(app_, true);
         app_.publishers().clear_race();
         app_.publishers().clear_sale_car();
         report();
@@ -4433,6 +4514,7 @@ public:
         } else {
             app.publishers().clear_race();
         }
+        update_recent_race(app);
         app.publishers().clear_sale_car();
         const MenuInput& m = app.menu();
         if (editor_) return update_camera_editor(app, dt);
@@ -5051,6 +5133,216 @@ public:
     }
 
 private:
+    Json recent_race_record(App& app) const {
+        Json out = Json::empty_object();
+        const RaceWorld& world = race_->world();
+        const race::RaceFlow& flow = race_->flow();
+        const race::RaceFlow::CarRecord& player_record = flow.car(0);
+        const WorldSetup& world_setup = world.setup();
+        const std::string kind = !setup_.sequence.empty() ? setup_.sequence : !sequence_.empty() ? sequence_ : setup_.online ? "online_battle" : "arcade";
+        const std::int64_t total_ms = flow.run_ms(0);
+
+        out.set("event_kind", json_string(kind));
+        out.set("mode", json_string(online_ ? "online" : "singleplayer"));
+        out.set("event_label", json_string(setup_.race));
+        Json course = Json::empty_object();
+        course.set("label", json_string(world_setup.course));
+        course.set("name", json_string(course_title(app, world_setup.course)));
+        out.set("course", std::move(course));
+        out.set("field_size", json_number(flow.car_count()));
+        out.set("scheduled_laps", json_number(flow.setup().laps));
+        out.set("time_limit_ms", flow.setup().limit_ms > 0 ? json_number(flow.setup().limit_ms) : Json{});
+        out.set("start_hold_seconds", json_number(double(flow.hold_total()) / 60.0));
+        const char* start = "none";
+        switch (flow.setup().start) {
+        case race::StartType::Moving: start = "moving"; break;
+        case race::StartType::Rolling: start = "rolling"; break;
+        case race::StartType::Given: start = "given"; break;
+        case race::StartType::Eight: start = "eight_second"; break;
+        case race::StartType::Ten: start = "ten_second"; break;
+        case race::StartType::None: start = "none"; break;
+        }
+        out.set("start_type", json_string(start));
+        out.set("b_spec", json_bool(race_->watched()));
+
+        Json rules = Json::empty_object();
+        rules.set("fuel_counted", json_bool(world.counts_fuel()));
+        rules.set("tire_wear", json_bool(world.wears_tires()));
+        rules.set("tire_damage_option", json_number(setup_.tire_damage));
+        rules.set("penalty_option", json_number(setup_.penalty_option));
+        if (setup_.online) {
+            rules.set("online_handicap", json_number(setup_.online->rules.handicap));
+            rules.set("online_boost", json_number(setup_.online->rules.boost));
+            rules.set("online_heavy", json_number(setup_.online->rules.heavy));
+            rules.set("online_penalty", json_number(setup_.online->rules.penalty));
+            rules.set("online_tire_wear", json_bool(setup_.online->rules.tire_wear));
+        }
+        out.set("rules", std::move(rules));
+
+        Json result = Json::empty_object();
+        result.set("finished", json_bool(flow.player_finished()));
+        result.set("place", json_number(flow.place(0)));
+        result.set("total_time_ms", flow.player_finished() ? json_number(total_ms) : Json{});
+        result.set("laps_completed", json_number(player_record.laps_done));
+        result.set("best_lap_ms", player_record.best_lap_ms >= 0 ? json_number(player_record.best_lap_ms) : Json{});
+        const std::optional<double> average_lap = recent_race_data::average_lap_ms(total_ms, player_record.laps_done);
+        result.set("average_lap_ms", flow.player_finished() && average_lap ? json_number(*average_lap) : Json{});
+        result.set("lap_times_ms", json_numbers(race_->lap_times_ms()));
+        result.set("penalty_seconds_remaining", json_number(race_->penalty_seconds()));
+        result.set("license_passed", is_license(kind) ? json_bool(!race_->license_failed()) : Json{});
+        out.set("result", std::move(result));
+
+        Json cars;
+        const std::vector<race::RaceFlow::ResultRow> rows = flow.results();
+        for (size_t i = 0; i < flow.car_count(); ++i) {
+            const race::RaceFlow::CarRecord& record = flow.car(i);
+            Json car = Json::empty_object();
+            car.set("index", json_number(i));
+            car.set("label", json_string(world.car_label(i)));
+            car.set("name", json_string(world.car_name(i)));
+            car.set("place", json_number(flow.place(i)));
+            car.set("finished", json_bool(record.finished));
+            car.set("laps_completed", json_number(record.laps_done));
+            car.set("total_time_ms", record.finished ? json_number(flow.run_ms(i)) : Json{});
+            car.set("best_lap_ms", record.best_lap_ms >= 0 ? json_number(record.best_lap_ms) : Json{});
+            Json laps_behind;
+            for (const race::RaceFlow::ResultRow& row : rows)
+                if (row.car == i) {
+                    laps_behind = json_number(row.laps_behind);
+                    break;
+                }
+            car.set("laps_behind", std::move(laps_behind));
+            if (setup_.online && i < setup_.online_order.size()) {
+                const size_t online_index = setup_.online_order[i];
+                if (online_index < setup_.online->cars.size()) car.set("player_name", json_string(setup_.online->cars[online_index].player));
+            }
+            if (const std::optional<RacePerformance> performance = world.car_performance(i)) {
+                Json figures = Json::empty_object();
+                figures.set("power_ps", json_number(performance->power_ps));
+                figures.set("power_bhp", json_number(double(performance->power_ps) * 0.98632));
+                figures.set("torque_kgfm", json_number(performance->torque_kgfm));
+                figures.set("power_rpm", json_number(performance->power_rpm));
+                figures.set("torque_rpm", json_number(performance->torque_rpm));
+                figures.set("weight_kg", json_number(performance->weight_kg));
+                figures.set("mass_kg", json_number(performance->mass_kg));
+                car.set("performance", std::move(figures));
+            } else {
+                car.set("performance", Json{});
+            }
+            cars.push(std::move(car));
+        }
+        out.set("cars", std::move(cars));
+
+        Json vehicle = Json::empty_object();
+        vehicle.set("label", json_string(world.car_label(0)));
+        vehicle.set("name", json_string(world.car_name(0)));
+        vehicle.set("paint_index", json_number(world_setup.entries.empty() ? 0 : world_setup.entries[0].paint));
+        if (!world_setup.entries.empty()) {
+            const WorldEntry& entry = world_setup.entries[0];
+            vehicle.set("automatic_transmission", json_bool(entry.automatic));
+            vehicle.set("asm", json_bool(entry.asm_on));
+            vehicle.set("tcs", json_bool(entry.tcs_on));
+            vehicle.set("wheel_aid", json_bool(entry.wheel_aid));
+            vehicle.set("steering_device", json_number(entry.driver));
+            vehicle.set("wheel_lock", json_number(setup_.player.wheel_lock));
+            vehicle.set("wheel_strength", json_number(setup_.player.wheel_strength));
+            vehicle.set("wheel_assist", json_number(setup_.player.wheel_assist));
+        }
+        const std::vector<sim::Entry>& entries = world.session_entries();
+        if (!entries.empty()) {
+            const sim::Entry& entry = entries[0];
+            vehicle.set("garage_car", json_bool(entry.condition.has_value()));
+            vehicle.set("equipment", recent_race_data::equipment(entry.equipment, app.db(), world.car_label(0)));
+            vehicle.set("condition_start_hex", entry.condition ? json_string(recent_race_data::bytes_hex(*entry.condition)) : Json{});
+            if (world.session()) vehicle.set("condition_end_hex", json_string(recent_race_data::bytes_hex(world.session()->condition(0))));
+            else vehicle.set("condition_end_hex", Json{});
+            if (app.db()) {
+                vehicle.set("tire_kind_start_front", json_number(sim::tire_kind(*app.db(), entry.equipment, 0)));
+                vehicle.set("tire_kind_start_rear", json_number(sim::tire_kind(*app.db(), entry.equipment, 1)));
+            }
+        }
+        vehicle.set("tire_kind_end_front", json_number(world.fitted_tire(0, 0)));
+        vehicle.set("tire_kind_end_rear", json_number(world.fitted_tire(0, 1)));
+        vehicle.set("odometer_m", world.odometer(0) ? json_number(*world.odometer(0)) : Json{});
+        if (const std::optional<RacePerformance> performance = world.car_performance(0)) {
+            Json figures = Json::empty_object();
+            figures.set("power_ps", json_number(performance->power_ps));
+            figures.set("power_bhp", json_number(double(performance->power_ps) * 0.98632));
+            figures.set("torque_kgfm", json_number(performance->torque_kgfm));
+            figures.set("power_rpm", json_number(performance->power_rpm));
+            figures.set("torque_rpm", json_number(performance->torque_rpm));
+            figures.set("weight_kg", json_number(performance->weight_kg));
+            figures.set("mass_kg", json_number(performance->mass_kg));
+            vehicle.set("performance", std::move(figures));
+        } else {
+            vehicle.set("performance", Json{});
+        }
+        out.set("player_car", std::move(vehicle));
+
+        Json stats = Json::empty_object();
+        stats.set("distance_m", json_number(race_->run_distance_m()));
+        stats.set("top_speed_m_s", json_number(race_->peak_speed_m_s()));
+        stats.set("top_speed_km_h", json_number(double(race_->peak_speed_m_s()) * 3.6));
+        stats.set("average_speed_km_h", total_ms > 0 ? json_number(double(race_->run_distance_m()) * 3600.0 / double(total_ms)) : Json{});
+        stats.set("peak_engine_rpm", json_number(race_->peak_engine_rpm()));
+        stats.set("peak_lateral_g", json_number(race_->peak_lateral_g()));
+        stats.set("throttle_share", json_number(race_->throttle_share()));
+        stats.set("brake_share", json_number(race_->brake_share()));
+        stats.set("contact_events", json_number(race_->contact_events()));
+        stats.set("strongest_contact", json_number(race_->strongest_contact()));
+        stats.set("gadget_contact_count", json_number(race_->gadget_contact_count()));
+        stats.set("strongest_gadget_impulse", json_number(race_->strongest_gadget_impulse()));
+        stats.set("fuel_start_l", race_->starting_fuel_l() ? json_number(*race_->starting_fuel_l()) : Json{});
+        stats.set("fuel_end_l", world.counts_fuel() ? json_number(world.fuel(0)) : Json{});
+        stats.set("fuel_used_l", race_->starting_fuel_l() ? json_number(*race_->starting_fuel_l() - world.fuel(0)) : Json{});
+        stats.set("nitrous_start_share", race_->starting_nitrous_share() ? json_number(*race_->starting_nitrous_share()) : Json{});
+        const std::optional<float> nitrous_end = world.nitrous_share(0);
+        stats.set("nitrous_end_share", nitrous_end ? json_number(*nitrous_end) : Json{});
+        stats.set("nitrous_used_share", race_->starting_nitrous_share() && nitrous_end ? json_number(*race_->starting_nitrous_share() - *nitrous_end) : Json{});
+        Json tire_wear_start, tire_wear_end;
+        if (race_->starting_tire_wear_available())
+            for (int wear : race_->starting_tire_wear()) tire_wear_start.push(json_number(wear));
+        if (world.wears_tires())
+            for (int w = 0; w < 4; ++w) tire_wear_end.push(json_number(world.tire_level(0, w)));
+        stats.set("tire_wear_start", std::move(tire_wear_start));
+        stats.set("tire_wear_end", std::move(tire_wear_end));
+        out.set("performance", std::move(stats));
+
+        Json pit_stops;
+        const auto stops = world.pit_record(0);
+        for (const sim::ai::PitStops::StopRecord& stop : stops)
+            if (stop.lap > 0) {
+                Json item = Json::empty_object();
+                item.set("lap", json_number(stop.lap));
+                item.set("front_tire_kind", json_number(stop.front));
+                item.set("rear_tire_kind", json_number(stop.rear));
+                pit_stops.push(std::move(item));
+            }
+        out.set("pit_stops", std::move(pit_stops));
+        out.set("pit_stop_count", json_number(world.pit_stops(0)));
+        return out;
+    }
+
+    void update_recent_race(App& app, bool finalize = false) {
+        if (!race_) return;
+        const std::uint64_t generation = race_->run_generation();
+        if (recent_race_number_ && recent_run_generation_ != generation) recent_race_number_.reset(), recent_race_finalized_ = false;
+        if (!app.publishers().enabled() || editor_ || attract_ || demo_ || saved_replay_ || race_->replaying() || race_->demonstrating() ||
+            !race_->flow().player_finished() || race_->flow().car_count() == 0)
+            return;
+        Json record = recent_race_record(app);
+        if (!recent_race_number_) {
+            recent_race_number_ = app.publishers().publish_recent_race(std::move(record));
+            if (recent_race_number_) {
+                recent_run_generation_ = generation;
+                recent_race_finalized_ = finalize || race_->flow().everyone_finished();
+            }
+        } else if (!recent_race_finalized_ && (finalize || race_->flow().everyone_finished())) {
+            app.publishers().update_recent_race(*recent_race_number_, std::move(record));
+            recent_race_finalized_ = true;
+        }
+    }
+
     // ---- B-spec's Race Monitor (menu/common/racemonitor.strb, R1): the program fills the movie's named
     // instances (0x3D8DB8 each frame: 0x3DAF60 the current car, the lap and the total; 0x3DBF90 the rows and
     // the map's letters; 0x3DC5D8). Here: the followed car's name and pace, the total time, the lap, a row
@@ -7280,6 +7572,9 @@ private:
     std::vector<u32> replay_picture_; // the run's, for a saved replay (replay_picture.h)
     bool quick_ = false, option_ = false, car_settings_ = false, spectator_ = false;
     bool online_payout_attempted_ = false;
+    std::optional<std::uint64_t> recent_race_number_;
+    std::uint64_t recent_run_generation_ = 0;
+    bool recent_race_finalized_ = false;
     std::string online_payout_message_;
     double clock_ = 0;
     gt3r::race::FramePacer pacer_;

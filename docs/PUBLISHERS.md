@@ -13,6 +13,7 @@ The files are in the GT4R data folder's `publishers/` directory:
 | --- | --- |
 | `used-car.json` | A car is focused in a Gran Turismo mode used-car lot or new-car dealer. |
 | `race.json` | A race state or an active online battle lobby is available. |
+| `recent-races.json` | Contains the persistent history of the player's last 50 finished runs. |
 
 The files are complete current-state snapshots, not event logs. GT4R writes a temporary sibling
 file and renames it over the snapshot, so readers do not observe a partially written document.
@@ -22,6 +23,13 @@ remote member record changes. Leaving the relevant screen writes `active: false`
 publishers and orderly shutdown also write inactive snapshots. `updated_at_unix_ms` is the Unix
 time in milliseconds of the last write; a companion should use it to recognize a file left behind
 by a crash.
+
+`recent-races.json` is a persistent ring of completed runs, not a current-state snapshot. It is
+written only while **Live data publishers** is on. Turning the setting off stops new entries and
+leaves the existing history intact. The file always has 50 `races` slots; empty slots are `null`.
+Slot 0 receives race 1, slot 1 race 2, and so on; race 51 replaces slot 0. `total_races` is the
+monotonic entry number, and `next_slot` is the next slot to be replaced. `race_number` and `slot`
+on each entry let a reader order the wrapped history. The file is loaded when publishers are enabled.
 
 ## Sale-car snapshot (`gt4r.sale-car.v1`)
 
@@ -70,6 +78,42 @@ wear values where they cannot be reconstructed for the shown frame.
 installed equipment and engine condition, not just its catalog row. They are available for GT4
 simulation cars, including AI entrants and other GT4R online players' cars; otherwise `performance`
 is `null`.
+
+## Recent-races history (`gt4r.recent-races.v1`)
+
+The root has `schema`, `updated_at_unix_ms`, `capacity` (50), `total_races`, `next_slot`, and a
+fixed 50-element `races` array. Every entry records one player finish in singleplayer, online play,
+or a local split-screen battle. In split-screen battles, Player 1 is the recorded player and both
+players' results are included. Replays, demonstrations, attract runs, and the camera editor are not
+races in this history. `event_kind` contains the run's sequence label (for example `single_race`,
+`license`, `mission`, `time_trial`, `freerun`, or `split_battle`) so a reader can filter it; `mode`
+is `singleplayer`, `online`, or `split_screen_multiplayer`.
+
+Each entry includes its event and course labels, field size, scheduled laps, start type and hold,
+B-spec flag, time limit and available race rules. `result` contains the player's finish status and place,
+total time, laps completed, best lap, and `lap_times_ms`. `average_lap_ms` is the total finish time
+divided by laps completed; it is `null` when the run has no completed lap. `cars` contains the
+result and as-raced performance figures for each entrant, including online player names when
+available.
+
+`player_car` records the player's car as entered: label, name, paint, transmission, aids, steering
+device and wheel settings, starting and ending tire kinds, equipment, condition and as-raced
+performance. The equipment has the full
+`equipment_hex` record, a list of installed parts, and the settings decoded from that record. For
+parts with a disc default available, `changed_from_stock` says whether the installed part differs
+from that default; it is `null` if it cannot be checked. The part list identifies installed part
+labels from the active database when available. It does not duplicate the car's stock specifications.
+Performance contains the race-built power in PS and BHP (`power_bhp` = `power_ps` × 0.98632), torque,
+peak rpm, weight and mass. Garage condition is preserved as hex at the start and end of the run.
+
+`performance` contains run totals and measurements available from the simulation: distance, top and
+average speed, peak engine rpm and lateral g, throttle and brake shares, contact counts and impulses,
+fuel and nitrous use, and tire wear at the start and end when the race uses tire wear. `pit_stops`
+records the most recent pit-stop lap and tire choices, with `pit_stop_count` giving the total. The
+history deliberately contains no car coordinates, orientation, current lap position, or distance
+along the course. Times are milliseconds, distances meters, speeds meters per second or kilometers
+per hour as named, fuel liters, and lateral acceleration g. Unavailable values are `null` or empty
+arrays.
 
 The publisher does not open a network listener. A companion app can watch these files and serve
 its own page on localhost.
