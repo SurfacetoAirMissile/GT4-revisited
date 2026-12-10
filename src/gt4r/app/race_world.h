@@ -484,6 +484,8 @@ public:
     bool read_picture(std::vector<u32>& rgba, int& w, int& h);
     // A car stood still on the road at (x, z) of the course, `heading` in radians (Session::place_standing: the photo mode's 0x3C75F0).
     void stand_car(size_t car, float x, float z, float heading);
+    // An intentional free-roam relocation with its validated road height, in course coordinates (y up).
+    bool stand_car_at(size_t car, float x, float y, float z, float heading);
 
     // The cars' icons (the results page's): each car standing side-on, its front to the left, drawn
     // over `canvas` (the 640 x 480 page on the screen) with its middle at (x, y) of the page.

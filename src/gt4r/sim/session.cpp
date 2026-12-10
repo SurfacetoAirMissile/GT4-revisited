@@ -141,22 +141,18 @@ Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const c
     rng_.init(gt3r::Vu0Random::kRunSeed);
 
     cars_.resize(entries.size());
-    extra_.resize(entries.size());
-    gx_.resize(entries.size());
-    layouts_.resize(entries.size());
-    speed_tables_.resize(entries.size());
+    car_data_.resize(entries.size());
     gt4_ready_ = program.known();
     gt4_rules_ = gt4_ready_;
     if (gt4_ready_) tables_ = rules::tables(program, race_.statics), tables_.pad = rules::pad_tables(program, course_road_);
     // (the active steering aims along the driving line, 0x4649F0 on the computer drivers' line object: it runs for a car only
     // while its caller gives the line's heading, set_line_heading)
     active_on_ = tables_.pad.active_on;
-    line_heading_.assign(entries.size(), std::nullopt), hold_heading_.assign(entries.size(), std::nullopt);
     if (!gt4_ready_) { // Prologue's own step (rules_prologue.h)
         prologue::Tables t = prologue::tables(program);
         if (!t.found) throw std::runtime_error("session: Prologue's tables are not in this build; this release is not supported yet");
         if (!road_->gtrw) throw std::runtime_error("session: a Prologue race needs its course's GTRW road");
-        prologue_ = t, prologue_cars_.resize(entries.size()), prologue_feel_.resize(entries.size());
+        prologue_ = t;
         if (prologue_ && road_->gtrw) course_ground_ = std::make_unique<ex::CourseGround>(*road_->gtrw), course_query_ = std::make_unique<ex::CourseQuery>(*road_->gtrw);
         // (the rule block's class grips and wear: a single race's wear on; a lesson's conductor has it off, and no row of the disc has any)
         if (prologue_) prologue::race_inputs(race_, *prologue_), prologue::race_rules(race_, *prologue_, options ? options->rules.data() : nullptr, true),
@@ -167,28 +163,24 @@ Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const c
     aid_race_.course_kind = course_kind_ == 2 ? 1 : course_kind_ == 3 ? 2 : 0;
     aid_race_.lap_length = F(road_->length);
     if (gt4_ready_) tables_.bumps = rules::bump_tables(program, aid_race_.course_kind);
-    driver_aids_.assign(entries.size(), std::nullopt);
-    mail_.assign(entries.size(), {});
     if (gt4_ready_) mood_tables_ = rules::mood_tables(program);
     start_tables_ = rules::start_tables(program);
-    start_counters_.assign(entries.size(), 0);
     // A rolling start's pace (0x3F7880 while a car is held in it): the race's speed (the rule block's +0x6E, km/h), without one
     // the license's (+0x4E), else the place's own: the entry's.
-    pace_kmh_.clear();
-    for (const Entry& e : entries) pace_kmh_.push_back(e.line_start ? u8(e.line_start->kind == 3 ? 0 : e.line_start->speed) // (a free run's run-up has no pace: vf28 clears K +0xF886 for a run alone)
-                                         : u8(std::lround(std::clamp(e.start_speed * 3.6f, 0.0f, 255.0f))));
-    driver_grip_.assign(entries.size(), std::nullopt);
-    specs_.resize(entries.size());
-    equipment_.resize(entries.size()), blocks_.resize(entries.size());
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const Entry& e = entries[i];
+        car_data_[i].pace_kmh = e.line_start ? u8(e.line_start->kind == 3 ? 0 : e.line_start->speed) // (a free run's run-up has no pace: vf28 clears K +0xF886 for a run alone)
+                                             : u8(std::lround(std::clamp(e.start_speed * 3.6f, 0.0f, 255.0f)));
+    }
     states_.resize(entries.size());
     for (size_t i = 0; i < entries.size(); ++i) {
         const Entry& e = entries[i];
-        equipment_[i] = e.equipment;
-        build_spec(db, program, e.equipment, course_kind_, specs_[i]);
-        const u8 assist = gt4_ready_ ? aid_switches(specs_[i], program, e.asm_on, e.tcs_on, e.wheel_aid, loose_) : 0;
-        if (specs_[i].weight_kg() <= 0 || specs_[i].b(0xBF) == 0) throw std::runtime_error("session: a car without a chassis or an engine");
+        car_data_[i].equipment = e.equipment;
+        build_spec(db, program, e.equipment, course_kind_, car_data_[i].spec);
+        const u8 assist = gt4_ready_ ? aid_switches(car_data_[i].spec, program, e.asm_on, e.tcs_on, e.wheel_aid, loose_) : 0;
+        if (car_data_[i].spec.weight_kg() <= 0 || car_data_[i].spec.b(0xBF) == 0) throw std::runtime_error("session: a car without a chassis or an engine");
         ex::Spec spec;
-        core_spec(specs_[i], spec);
+        core_spec(car_data_[i].spec, spec);
         if (!e.asm_on) spec[0x109] = 0;
         if (!e.tcs_on) spec[0x110] = 0;
         ex::Car& c = cars_[i];
@@ -208,7 +200,7 @@ Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const c
             ci.condition = condition.data();
             ci.control = e.control;
             if (options) ci.rules = options->rules;
-            build_record(specs_[i], program, tables_, ci, r, &blocks_[i]);
+            build_record(car_data_[i].spec, program, tables_, ci, r, &car_data_[i].block);
             {
                 std::array<u32, 8> w;
                 std::memcpy(w.data(), condition.data(), condition.size()); // (into F + 0x5D8)
@@ -220,18 +212,18 @@ Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const c
             // The fuel and the nitrous at the start (0x354AF8; the race's fuel rule, the rule block's +0x4C: Entry::fuel).
             rules::fuel_start(c, r.x.drive.fuel, e.fuel ? 1 : 0, program.b(0x620E24), r.x.chassis.mass, r.x.body.sprung_mass);
             r.x.aids.fuel = r.x.drive.fuel.fuel, r.x.aids.fuel_capacity = r.x.drive.fuel.capacity;
-            rules::step_params(specs_[i], r); // (the step's own routines' words of the parameter block)
-            gx_[i] = r.x;
-            layouts_[i] = r.layout;
-            speed_tables_[i] = rules::speed_tables(program, r.x.steer.lean_row);
+            rules::step_params(car_data_[i].spec, r); // (the step's own routines' words of the parameter block)
+            car_data_[i].gt4 = r.x;
+            car_data_[i].layout = r.layout;
+            car_data_[i].speed_tables = rules::speed_tables(program, r.x.steer.lean_row);
         } else { // Prologue's own spec and converter (rules_prologue.h build_car)
             prologue::Block block{};
             prologue::ConvertIn ci;
             ci.control = s32(e.control);
             if (options) std::copy_n(options->rules.begin(), ci.rules.size(), ci.rules.begin());
-            prologue_cars_[i] = prologue::build_car(db, specs_[i], e.equipment, loose_ ? 2 : 0, e.asm_on, e.tcs_on, *prologue_,
+            car_data_[i].prologue = prologue::build_car(db, car_data_[i].spec, e.equipment, loose_ ? 2 : 0, e.asm_on, e.tcs_on, *prologue_,
                                                     0x01000000u + 0x2000u * u32(i) + ex::kParams, c, &block, ci);
-            speed_tables_[i] = prologue::speed_tables(program, block[0x33]); // (feel_prologue.h)
+            car_data_[i].speed_tables = prologue::speed_tables(program, block[0x33]); // (feel_prologue.h)
         }
         c.pedal_style = e.pedal_style >= 0 ? u8(e.pedal_style) : e.automatic ? 0 : 1;
         // The start place: the entry's, or one further back along the first place's line when the grid is shorter;
@@ -296,15 +288,15 @@ Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const c
                 if (line->kind >= 2 && line->kind <= 4 && entries[i].control == 0) c.driver_kind = 1, c.shift_lockout = 12;
                 if (line->speed > 0) {
                     c.ai.mode = !line->open_throttle || line->open_throttle(c.f3e4) ? 0 : 1;
-                    prologue::moving_start(c, prologue_cars_[i], gt3r::ee::int_to_f(line->speed) * F::raw(0x3E8E38E3));
+                    prologue::moving_start(c, car_data_[i].prologue, gt3r::ee::int_to_f(line->speed) * F::raw(0x3E8E38E3));
                 }
-                prologue::part_start(c, prologue_cars_[i], prologue_feel_[i]); // (0x3B1BD0)
-                prologue::hybrid_start(c, prologue_cars_[i]);                  // (0x3CC0B8)
+                prologue::part_start(c, car_data_[i].prologue, car_data_[i].prologue_feel); // (0x3B1BD0)
+                prologue::hybrid_start(c, car_data_[i].prologue);                  // (0x3CC0B8)
                 publish(i);
                 continue;
             }
             if (!(entries[i].start_speed > 0)) continue;
-            prologue::moving_start(cars_[i], prologue_cars_[i], gt3r::ee::int_to_f(s32(std::lround(entries[i].start_speed * 3.6f))) * F::raw(0x3E8E38E3)); // (the rule's km/h)
+            prologue::moving_start(cars_[i], car_data_[i].prologue, gt3r::ee::int_to_f(s32(std::lround(entries[i].start_speed * 3.6f))) * F::raw(0x3E8E38E3)); // (the rule's km/h)
             if (entries[i].control == 0) cars_[i].driver_kind = 1;
             publish(i);
         }
@@ -354,17 +346,17 @@ void Session::setup(size_t i, const course::Runway::Place& at, int kind, float s
     rules::SetupHooks h;
     h.pose = pose_hooks();
     if (open_throttle) h.open_throttle = [&c, &open_throttle] { return open_throttle(c.f3e4); };
-    rules::car_setup(c, gx_[i], layouts_[i], start_tables_, tables_.wear, a, h);
-    rules::view_start(c, gx_[i].feel.view); // (0x3455F0's part outside the record)
-    if (line ? line->speed > 0 : speed > 0) gx_[i].speeds.speedo = c.speed; // (the meter's speed as the moving start leaves it)
+    rules::car_setup(c, car_data_[i].gt4, car_data_[i].layout, start_tables_, tables_.wear, a, h);
+    rules::view_start(c, car_data_[i].gt4.feel.view); // (0x3455F0's part outside the record)
+    if (line ? line->speed > 0 : speed > 0) car_data_[i].gt4.speeds.speedo = c.speed; // (the meter's speed as the moving start leaves it)
     // (the session's own ground records: the kinds and materials publish reads)
-    for (size_t w = 0; w < 4; ++w) extra_[i].kinds[w] = c.g[w].miss ? 0 : c.g[w].flags, extra_[i].materials[w] = c.g[w].miss ? 0 : c.g[w].material;
+    for (size_t w = 0; w < 4; ++w) car_data_[i].extra.kinds[w] = c.g[w].miss ? 0 : c.g[w].flags, car_data_[i].extra.materials[w] = c.g[w].miss ? 0 : c.g[w].material;
     c.x16d1 = 1;
     c.dist_total = k0;
-    rules::save_previous(c, layouts_[i]);
+    rules::save_previous(c, car_data_[i].layout);
     { // (0x344040, after 0x343ED0 as the conductor's start, 0x34D490, runs them for each car)
-        const rules::SpeedTables& k = speed_tables_[i];
-        rules::wheel_spin(c, gx_[i].feel.anim, layouts_[i], k.special_x10, gx_[i].wear.category, gx_[i].body.in_line_x65c, k.throttle_share, k.brake_share);
+        const rules::SpeedTables& k = car_data_[i].speed_tables;
+        rules::wheel_spin(c, car_data_[i].gt4.feel.anim, car_data_[i].layout, k.special_x10, car_data_[i].gt4.wear.category, car_data_[i].gt4.body.in_line_x65c, k.throttle_share, k.brake_share);
     }
 }
 
@@ -384,7 +376,7 @@ bool Session::crossings_change(size_t car, int n) const {
 bool Session::rank_change(size_t car, int place) const { return car < cars_.size() && cars_[car].rank != gt3r::s8(place); }
 
 bool Session::rolling_counts(size_t car) const {
-    return car < cars_.size() && gt4_rules_ && !prologue_ && gx_[car].start.rolling_steps > 0;
+    return car < cars_.size() && gt4_rules_ && !prologue_ && car_data_[car].gt4.start.rolling_steps > 0;
 }
 
 void Session::set_rank(size_t car, int place) {
@@ -399,43 +391,49 @@ void Session::release_start(int car) {
         return;
     }
     // (the session has no line object: the driver's line change is taken as made)
-    rules::release(cars_[size_t(car)], gx_[size_t(car)], true);
+    rules::release(cars_[size_t(car)], car_data_[size_t(car)].gt4, true);
     states_[size_t(car)].rolling = cars_[size_t(car)].driver_kind == 1; // (not published again: the step's change along the course stays)
 }
 
 bool Session::count_rolling(size_t car) {
     if (car >= cars_.size() || !gt4_rules_ || prologue_) return false;
-    u16& left = gx_[car].start.rolling_steps;
+    u16& left = car_data_[car].gt4.start.rolling_steps;
     return left > 0 && --left == 0;
 }
 
 void Session::place_standing(size_t car, F x, F y, F z, F heading) {
     if (car >= cars_.size() || !gt4_rules_) return;
     ex::Car& c = cars_[car];
-    sim::Extra& g = gx_[car];
-    rules::pose(c, g, layouts_[car], start_tables_, pose_hooks(), c.road_seg, x, y, z, heading);
+    sim::Extra& g = car_data_[car].gt4;
+    rules::pose(c, g, car_data_[car].layout, start_tables_, pose_hooks(), c.road_seg, x, y, z, heading);
     rules::clear_view_lags(c);
     rules::view_start(c, g.feel.view);
-    rules::standing_start(c, g, layouts_[car]);
-    hold_heading_[car] = heading;
-    for (size_t w = 0; w < 4; ++w) extra_[car].kinds[w] = c.g[w].miss ? 0 : c.g[w].flags, extra_[car].materials[w] = c.g[w].miss ? 0 : c.g[w].material;
+    rules::standing_start(c, g, car_data_[car].layout);
+    car_data_[car].hold_heading = heading;
+    for (size_t w = 0; w < 4; ++w) car_data_[car].extra.kinds[w] = c.g[w].miss ? 0 : c.g[w].flags, car_data_[car].extra.materials[w] = c.g[w].miss ? 0 : c.g[w].material;
     publish(car);
+}
+
+void Session::reposition_standing(size_t car, F x, F y, F z, F heading) {
+    if (car >= cars_.size() || !gt4_rules_) return;
+    car_data_[car].extra.has_v = false;
+    place_standing(car, x, y, z, heading);
 }
 
 void Session::load_moment(size_t i, const ex::Car& c, const sim::Extra& x) {
     if (i >= cars_.size()) return;
-    cars_[i] = c, gx_[i] = x;
-    start_counters_[i] = 0;
-    extra_[i].has_v = false;
+    cars_[i] = c, car_data_[i].gt4 = x;
+    car_data_[i].start_counter = 0;
+    car_data_[i].extra.has_v = false;
     publish(i);
     states_[i].lap = 0;
-    gx_[i].near.course_rate = x.near.course_rate;
+    car_data_[i].gt4.near.course_rate = x.near.course_rate;
 }
 
 void Session::stop_in_box(size_t car, F heading) {
     if (car >= cars_.size() || !gt4_rules_) return;
-    rules::standing_start(cars_[car], gx_[car], layouts_[car]);
-    hold_heading_[car] = heading;
+    rules::standing_start(cars_[car], car_data_[car].gt4, car_data_[car].layout);
+    car_data_[car].hold_heading = heading;
 }
 
 void Session::face(size_t car, F heading) {
@@ -454,14 +452,13 @@ std::array<u8, 0x20> Session::condition(size_t i) const {
 }
 
 void Session::set_start_delay(size_t car, u32 steps) {
-    if (car < start_counters_.size()) start_counters_[car] = steps;
+    if (car < cars_.size()) car_data_[car].start_counter = steps;
 }
 
 void Session::set_pit_hold(size_t car, u16 steps) {
     if (car >= cars_.size() || posed(car)) return;
     cars_[car].hold = steps;
-    if (pit_by_caller_.size() < cars_.size()) pit_by_caller_.resize(cars_.size(), 0);
-    pit_by_caller_[car] = 1;
+    car_data_[car].pit_by_caller = true;
 }
 
 void Session::set_wear_rules(const u8* rule_block, bool second_on, const Program& program) {
@@ -469,46 +466,46 @@ void Session::set_wear_rules(const u8* rule_block, bool second_on, const Program
     tables_.wear = rules::wear_rules(b.data());
     if (steps_ == 0 && gt4_ready_) // (before the start: the cars' set-up fits new tires by the rules, 0x362E58)
         for (size_t i = 0; i < cars_.size(); ++i)
-            for (int w = 0; w < 4; ++w) rules::new_tire(cars_[i], gx_[i].wear, w, tables_.wear);
+            for (int w = 0; w < 4; ++w) rules::new_tire(cars_[i], car_data_[i].gt4.wear, w, tables_.wear);
 }
 
 void Session::set_fuel(size_t i, gt3r::ee::F liters) {
     if (i >= cars_.size()) return;
-    gx_[i].drive.fuel.fuel = liters, gx_[i].aids.fuel = liters;
+    car_data_[i].gt4.drive.fuel.fuel = liters, car_data_[i].gt4.aids.fuel = liters;
 }
 
 int Session::penalty_seconds(size_t i) const {
     if (i >= cars_.size() || cars_[i].finished != 0) return 0;
-    const int steps = prologue_ ? prologue_feel_[i].penalty : gt4_rules_ ? gx_[i].aids.start_count : 0;
+    const int steps = prologue_ ? car_data_[i].prologue_feel.penalty : gt4_rules_ ? car_data_[i].gt4.aids.start_count : 0;
     return (steps + 59) / 60;
 }
 
 bool Session::held_to_pace(size_t i) const {
     if (i >= cars_.size() || !gt4_rules_) return false;
     rules::AidRace race = aid_race_;
-    race.start_speed = pace_kmh_[i];
+    race.start_speed = car_data_[i].pace_kmh;
     u32 speed = 0;
     return rules::start_pace(cars_[i], race, speed) == 1;
 }
 
 int Session::gear_for_speed(size_t i, gt3r::ee::F speed) const {
     if (i >= cars_.size() || !gt4_ready_) return 0;
-    return rules::gear_for_speed(cars_[i], gx_[i].drive, speed);
+    return rules::gear_for_speed(cars_[i], car_data_[i].gt4.drive, speed);
 }
 
 void Session::new_tire(size_t i, int wheel) {
-    if (i < cars_.size() && wheel >= 0 && wheel < 4) rules::new_tire(cars_[i], gx_[i].wear, wheel, tables_.wear);
+    if (i < cars_.size() && wheel >= 0 && wheel < 4) rules::new_tire(cars_[i], car_data_[i].gt4.wear, wheel, tables_.wear);
 }
 
 void Session::change_tires(size_t car, const Spec& spec, const Program& program, u32 axles) {
     if (car >= cars_.size() || !gt4_ready_) return;
-    convert_tire_records(spec, program, blocks_[car], axles); // (0x361570)
+    convert_tire_records(spec, program, car_data_[car].block, axles); // (0x361570)
     reload_tires(car, program);
 }
 
 void Session::retune_tires(size_t car, const Program& program, u32 axles) {
     if (car >= cars_.size() || !gt4_ready_) return;
-    convert_base_grips(program, blocks_[car], axles); // (0x361798)
+    convert_base_grips(program, car_data_[car].block, axles); // (0x361798)
     reload_tires(car, program);
 }
 
@@ -517,8 +514,8 @@ void Session::reload_tires(size_t car, const Program& program) {
     Record r;
     r.car = cars_[car];
     r.car.p = {};
-    load_params(blocks_[car], program, r);
-    gx_[car].tires.tire = r.x.tires.tire, gx_[car].tires.tire_index = r.x.tires.tire_index;
+    load_params(car_data_[car].block, program, r);
+    car_data_[car].gt4.tires.tire = r.x.tires.tire, car_data_[car].gt4.tires.tire_index = r.x.tires.tire_index;
     cars_[car].p.tire = r.car.p.tire, cars_[car].p.tire_index = r.car.p.tire_index;
 }
 
@@ -532,18 +529,18 @@ void Session::set_course_kind(const Program& program, u8 kind) {
 }
 
 void Session::set_line_heading(size_t car, F heading, std::optional<u8> mode) {
-    if (car >= line_heading_.size()) return;
-    line_heading_[car] = heading;
-    if (mode) gx_[car].input.driver_32 = *mode;
+    if (car >= cars_.size()) return;
+    car_data_[car].line_heading = heading;
+    if (mode) car_data_[car].gt4.input.driver_32 = *mode;
 }
 
 void Session::set_driver_aids(size_t car, const gt3r::sim::exact::Aids& block) {
-    if (car < driver_aids_.size()) driver_aids_[car] = block;
+    if (car < cars_.size()) car_data_[car].driver_aids = block;
 }
 
 void Session::set_driver_aids(size_t car, const gt3r::sim::exact::Aids& block, const std::array<F, 3>& grip) {
     set_driver_aids(car, block);
-    if (car < driver_grip_.size()) driver_grip_[car] = grip;
+    if (car < cars_.size()) car_data_[car].driver_grip = grip;
 }
 
 void Session::hold_once(std::span<const race::CarInput> inputs, const Decider& decide, const std::function<void()>& near_pass) {
@@ -579,7 +576,7 @@ void Session::place(size_t i, const course::Runway::Place& at, bool by_front, s3
     if (!q.miss) c.pos.z = q.height + c.p.cog_height;
     c.road_seg = q.seg;
     axes();
-    rules::hub_offsets(c, prologue_cars_[i].layout); // (0x3B4600 = 0x345A20)
+    rules::hub_offsets(c, car_data_[i].prologue.layout); // (0x3B4600 = 0x345A20)
     for (size_t w = 0; w < 4; ++w) {
         ex::Wheel& wheel = c.w[w];
         ex::Ground& g = c.g[w];
@@ -588,19 +585,19 @@ void Session::place(size_t i, const course::Runway::Place& at, bool by_front, s3
         course_query_->ground(g);
         wheel.ground = wheel.ground0 = g.miss ? q.height + wheel.hub.z : g.height;
         wheel.surface = g.miss ? 0 : u8(surface_index(g.material, g.flags)), wheel.x25 = g.miss ? 0 : g.x32, wheel.surface_flags = g.miss ? 0 : g.flags;
-        extra_[i].kinds[w] = g.miss ? 0 : g.flags, extra_[i].materials[w] = g.miss ? 0 : g.material;
+        car_data_[i].extra.kinds[w] = g.miss ? 0 : g.flags, car_data_[i].extra.materials[w] = g.miss ? 0 : g.material;
     }
-    prologue::pose_wheels(c, prologue_cars_[i], *prologue_); // (0x3C89D8's wheels, over the layout)
+    prologue::pose_wheels(c, car_data_[i].prologue, *prologue_); // (0x3C89D8's wheels, over the layout)
     prologue::ground_frame(c);
     c.pitch = c.ground_pitch, c.roll = c.ground_roll;
     c.pitch = c.pitch + ex::atan2(c.behaviour, c.p.ride_height[0] - c.p.ride_height[1], c.p.wheelbase);
     axes();
     c.pos.z = c.ground_pos.z + c.up.z * c.p.cog_height;
-    rules::hub_offsets(c, prologue_cars_[i].layout);
+    rules::hub_offsets(c, car_data_[i].prologue.layout);
     c.lag_heading = c.heading, c.lag_pitch = c.pitch;
-    rules::view_start(c, gx_[i].feel.view); // (0x3455F0)
-    prologue::standing_start(c, prologue_cars_[i]); // (0x3C8E10)
-    prologue::tyres_start(c, prologue_cars_[i], race_.prep.wear); // (0x3C8878)
+    rules::view_start(c, car_data_[i].gt4.feel.view); // (0x3455F0)
+    prologue::standing_start(c, car_data_[i].prologue); // (0x3C8E10)
+    prologue::tyres_start(c, car_data_[i].prologue, race_.prep.wear); // (0x3C8878)
     rules::step_length(c); // (0x3C9F00)
     c.best_lap = 0x157529FF;
     c.rank = gt3r::s8(i + 1);
@@ -609,23 +606,23 @@ void Session::place(size_t i, const course::Runway::Place& at, bool by_front, s3
     // (0x3B41E8, 0x3C8E10: the view's lags, the torque's share and the steering force's byte at rest)
     c.lag_heading = c.lag_pitch = k0, c.steer_force = 0, c.x16d0 = 1, c.x16d1 = 0;
     c.f3e4 = course_query_->progress(c.pos.x, c.pos.z, -c.pos.y, c.road_seg);
-    prologue::part_start(c, prologue_cars_[i], prologue_feel_[i]); // (0x3B1BD0)
-    prologue::hybrid_start(c, prologue_cars_[i]);                  // (0x3CC0B8)
-    prologue_feel_[i].force = {};                                  // (0x3BC7B0)
-    rules::save_previous(c, prologue_cars_[i].layout); // (Prologue's 0x3B2480 = Gran Turismo 4's 0x343ED0 in its layout)
-    const rules::SpeedTables& k = speed_tables_[i]; // (Prologue's 0x3B25F0: Gran Turismo 4's 0x344040 on its special row, no lean's view)
-    rules::wheel_spin(c, gx_[i].feel.anim, prologue_cars_[i].layout, k.special_x10, c.p.special, F(), k.throttle_share, k.brake_share);
+    prologue::part_start(c, car_data_[i].prologue, car_data_[i].prologue_feel); // (0x3B1BD0)
+    prologue::hybrid_start(c, car_data_[i].prologue);                  // (0x3CC0B8)
+    car_data_[i].prologue_feel.force = {};                                  // (0x3BC7B0)
+    rules::save_previous(c, car_data_[i].prologue.layout); // (Prologue's 0x3B2480 = Gran Turismo 4's 0x343ED0 in its layout)
+    const rules::SpeedTables& k = car_data_[i].speed_tables; // (Prologue's 0x3B25F0: Gran Turismo 4's 0x344040 on its special row, no lean's view)
+    rules::wheel_spin(c, car_data_[i].gt4.feel.anim, car_data_[i].prologue.layout, k.special_x10, c.p.special, F(), k.throttle_share, k.brake_share);
 }
 
 // The ground contact (phases 16 .. 18: the query points 0x3697A8, the road under each wheel 0x344458, then 0x369888).
 void Session::ground_contact(ex::Car& c, Extra& x) {
     const size_t car = size_t(&c - cars_.data());
     if (prologue_) { // (Prologue's 0x3754D8 on its GTRW road, as the program queries it)
-        prologue::ground_contact(c, prologue_cars_[car], *course_ground_, prologue_->bumps, pit_rule_.pits);
+        prologue::ground_contact(c, car_data_[car].prologue, *course_ground_, prologue_->bumps, pit_rule_.pits);
         for (size_t i = 0; i < 4; ++i) x.kinds[i] = c.g[i].flags, x.materials[i] = c.g[i].material;
         return;
     }
-    rules::query_points(c, gx_[car].body, layouts_[car]);
+    rules::query_points(c, car_data_[car].gt4.body, car_data_[car].layout);
     for (size_t i = 0; i < 4; ++i) {
         ex::Wheel& w = c.w[i];
         ex::Ground& g = c.g[i];
@@ -647,8 +644,8 @@ void Session::ground_contact(ex::Car& c, Extra& x) {
     {
         std::array<u8, 4> surface{}, material{};
         for (size_t i = 0; i < 4; ++i) material[i] = x.materials[i], surface[i] = u8(surface_index(x.materials[i], x.kinds[i]));
-        rules::road_bumps(c, layouts_[car], tables_.bumps, surface, material);
-        rules::course_out(c, gx_[car], layouts_[car], tables_.bumps.soft); // (0x369888's end: soft ground, the pit lane, leaving the course)
+        rules::road_bumps(c, car_data_[car].layout, tables_.bumps, surface, material);
+        rules::course_out(c, car_data_[car].gt4, car_data_[car].layout, tables_.bumps.soft); // (0x369888's end: soft ground, the pit lane, leaving the course)
     }
     c.x535 = u8(c.x535 & 0xEF);
     c.road_seg = c.g[0].seg;
@@ -659,80 +656,80 @@ void Session::ground_contact(ex::Car& c, Extra& x) {
 // Phase 12 in the engine's order, the ground contact ours.
 void Session::chassis(size_t i) {
     ex::Car& c = cars_[i];
-    Extra& x = extra_[i];
-    if (gt4_rules_) rules::hub_offsets_xy(c, layouts_[i]); // (0x3458D0: by the wheel layout)
-    else rules::hub_offsets_xy(c, prologue_cars_[i].layout); // (Prologue's 0x3B44B0: 0x3458D0 in its layout)
-    if (gt4_rules_) rules::speed_ramp(c, layouts_[i]); // (0x345A50)
-    else rules::speed_ramp(c, prologue_cars_[i].layout); // (0x3B4630: 0x345A50 in its layout)
+    Extra& x = car_data_[i].extra;
+    if (gt4_rules_) rules::hub_offsets_xy(c, car_data_[i].layout); // (0x3458D0: by the wheel layout)
+    else rules::hub_offsets_xy(c, car_data_[i].prologue.layout); // (Prologue's 0x3B44B0: 0x3458D0 in its layout)
+    if (gt4_rules_) rules::speed_ramp(c, car_data_[i].layout); // (0x345A50)
+    else rules::speed_ramp(c, car_data_[i].prologue.layout); // (0x3B4630: 0x345A50 in its layout)
     ground_contact(c, x);
     if (gt4_rules_) { // Gran Turismo 4's suspension and attitude (0x36A490 .. 0x36BA88)
-        sim::Extra& g = gx_[i];
-        const rules::WheelLayout& l = layouts_[i];
+        sim::Extra& g = car_data_[i].gt4;
+        const rules::WheelLayout& l = car_data_[i].layout;
         rules::terrain(c, g.body, l);
         rules::suspension(c, g.body, g.chassis, l, tables_.body, {g.steer.axle_load, g.wear.category, g.phases.special[0]});
         // The attitude (0x36B0C8), first its start hold while the hold counter runs (0x36AE20), turning the car to its pit
         // box's heading (0x46BE70: the stop line's point F + 0x4B7), where the car was stood.
-        if (!rules::attitude_hold(c, g.body, hold_heading_[i] ? *hold_heading_[i] : c.heading)) rules::attitude(c, g.body, g.chassis, g.tires, l, tables_.body);
+        if (!rules::attitude_hold(c, g.body, car_data_[i].hold_heading ? *car_data_[i].hold_heading : c.heading)) rules::attitude(c, g.body, g.chassis, g.tires, l, tables_.body);
         rules::bump_nudge(c, g.body, l);
     } else {
-        prologue::terrain(c, prologue_cars_[i]);                // (Prologue's 0x375D00)
-        prologue::suspension(c, prologue_cars_[i], *prologue_); // (Prologue's 0x375F58)
-        prologue::attitude(c, prologue_cars_[i].layout, *prologue_, prologue_cars_[i].in_line_lean); // (0x3765F8)
-        prologue::bump_nudge(c, prologue_cars_[i]);                                                // (0x376EC8)
+        prologue::terrain(c, car_data_[i].prologue);                // (Prologue's 0x375D00)
+        prologue::suspension(c, car_data_[i].prologue, *prologue_); // (Prologue's 0x375F58)
+        prologue::attitude(c, car_data_[i].prologue.layout, *prologue_, car_data_[i].prologue.in_line_lean); // (0x3765F8)
+        prologue::bump_nudge(c, car_data_[i].prologue);                                                // (0x376EC8)
     }
     if (gt4_rules_) { // (0x36CEE8: into the conductor's pad block; the record's byte kept with it)
-        rules::pad_rumble(c, layouts_[i], gx_[i].feel.pad);
-        c.rumble = gx_[i].feel.pad[1];
+        rules::pad_rumble(c, car_data_[i].layout, car_data_[i].gt4.feel.pad);
+        c.rumble = car_data_[i].gt4.feel.pad[1];
     } else // (0x3CE1A8: into the conductor's pad block; the engine's record byte not Prologue's)
-        prologue::pad_rumble(c, prologue_cars_[i].layout, gx_[i].feel.pad);
+        prologue::pad_rumble(c, car_data_[i].prologue.layout, car_data_[i].gt4.feel.pad);
     if (gt4_rules_) { // (0x353EE8: into the pad block; the engine's byte kept with it)
         rules::ForceRace fr;
-        if (i < wheel_options_.size()) fr.strength = wheel_options_[i][0], fr.turn_factor = wheel_options_[i][1];
+        fr.strength = car_data_[i].wheel_options[0], fr.turn_factor = car_data_[i].wheel_options[1];
         fr.loose = aid_race_.course_kind != 0; // (0x34C998)
-        rules::steer_force(c, gx_[i], layouts_[i], tables_.force, tables_.steer, fr);
-        c.steer_force = gx_[i].force.out;
+        rules::steer_force(c, car_data_[i].gt4, car_data_[i].layout, tables_.force, tables_.steer, fr);
+        c.steer_force = car_data_[i].gt4.force.out;
     } else { // (0x3BC7F0: into the pad block; the engine's byte kept with it)
-        prologue::steer_force(c, prologue_feel_[i].force, prologue_cars_[i], prologue_force_, prologue_->steer, race_.aids.course_category);
-        c.steer_force = prologue_feel_[i].force.out;
+        prologue::steer_force(c, car_data_[i].prologue_feel.force, car_data_[i].prologue, prologue_force_, prologue_->steer, race_.aids.course_category);
+        c.steer_force = car_data_[i].prologue_feel.force.out;
     }
-    if (gt4_rules_) rules::slide_effects(c, layouts_[i], tables_.slide, course_kind_); // (0x367148)
-    else prologue::tire_effects(c, prologue_cars_[i].layout, prologue_slide_, race_.aids.course_category); // (0x3CB1E0)
-    if (gt4_rules_) rules::engine_sound(c, tables_.feel, gx_[i].drive.d.kind, rules::draw_mode(c, 0, 0, 0)); // (0x350080)
+    if (gt4_rules_) rules::slide_effects(c, car_data_[i].layout, tables_.slide, course_kind_); // (0x367148)
+    else prologue::tire_effects(c, car_data_[i].prologue.layout, prologue_slide_, race_.aids.course_category); // (0x3CB1E0)
+    if (gt4_rules_) rules::engine_sound(c, tables_.feel, car_data_[i].gt4.drive.d.kind, rules::draw_mode(c, 0, 0, 0)); // (0x350080)
     else prologue::engine_sound(c, prologue_feel_tables_); // (0x3B9020)
-    if (gt4_rules_) rules::effects_reset(c, layouts_[i], rules::draw_mode(c, 0, 0, 0)); // (0x366718; no ghosts here)
-    else rules::effects_reset(c, prologue_cars_[i].layout, prologue::draw_mode(c, 0, 0)); // (0x3CA7B0 = 0x366718, Prologue's draw mode)
-    if (gt4_rules_) rules::view_follow(c, gx_[i].feel.view, tables_.feel); // (0x345658)
-    else prologue::view_follow(c, gx_[i].feel.view, prologue_feel_tables_); // (0x3B4238)
-    if (gt4_rules_) rules::hub_offsets(c, layouts_[i]); // (0x345A20)
-    else rules::hub_offsets(c, prologue_cars_[i].layout); // (0x3B4600 = 0x345A20)
+    if (gt4_rules_) rules::effects_reset(c, car_data_[i].layout, rules::draw_mode(c, 0, 0, 0)); // (0x366718; no ghosts here)
+    else rules::effects_reset(c, car_data_[i].prologue.layout, prologue::draw_mode(c, 0, 0)); // (0x3CA7B0 = 0x366718, Prologue's draw mode)
+    if (gt4_rules_) rules::view_follow(c, car_data_[i].gt4.feel.view, tables_.feel); // (0x345658)
+    else prologue::view_follow(c, car_data_[i].gt4.feel.view, prologue_feel_tables_); // (0x3B4238)
+    if (gt4_rules_) rules::hub_offsets(c, car_data_[i].layout); // (0x345A20)
+    else rules::hub_offsets(c, car_data_[i].prologue.layout); // (0x3B4600 = 0x345A20)
     if (gt4_rules_) { // (0x36C9F8: the pitch before the roll; 0x35D350)
         rules::body_axes(c);
-        rules::ground_frame(c, layouts_[i]);
+        rules::ground_frame(c, car_data_[i].layout);
     } else { // (Prologue's 0x377310 and 0x3C4D80)
         rules::body_axes(c);
         prologue::ground_frame(c);
     }
-    if (gt4_rules_) rules::speeds(c, gx_[i].speeds, layouts_[i], speed_tables_[i], gx_[i].body.in_line_x480); // (0x35DE20)
-    else prologue::speeds(c, prologue_feel_[i], prologue_cars_[i].layout, speed_tables_[i], race_.prep.condition); // (0x3C5740)
+    if (gt4_rules_) rules::speeds(c, car_data_[i].gt4.speeds, car_data_[i].layout, car_data_[i].speed_tables, car_data_[i].gt4.body.in_line_x480); // (0x35DE20)
+    else prologue::speeds(c, car_data_[i].prologue_feel, car_data_[i].prologue.layout, car_data_[i].speed_tables, race_.prep.condition); // (0x3C5740)
     if (gt4_rules_) {
-        const rules::SpeedTables& k = speed_tables_[i];
-        rules::wheel_spin(c, gx_[i].feel.anim, layouts_[i], k.special_x10, gx_[i].wear.category, gx_[i].body.in_line_x65c, k.throttle_share, k.brake_share); // (0x344040)
+        const rules::SpeedTables& k = car_data_[i].speed_tables;
+        rules::wheel_spin(c, car_data_[i].gt4.feel.anim, car_data_[i].layout, k.special_x10, car_data_[i].gt4.wear.category, car_data_[i].gt4.body.in_line_x65c, k.throttle_share, k.brake_share); // (0x344040)
         std::array<rules::TireEmit, 4> e;
-        const int n = rules::tire_emits(c, layouts_[i], gx_[i].wear.category, e); // (0x3668F0)
+        const int n = rules::tire_emits(c, car_data_[i].layout, car_data_[i].gt4.wear.category, e); // (0x3668F0)
         emits_.insert(emits_.end(), e.begin(), e.begin() + n);
-        rules::sway(c, gx_[i].feel.view, tables_.feel, gx_[i].feel.blend); // (0x34A668, 0x34A788)
+        rules::sway(c, car_data_[i].gt4.feel.view, tables_.feel, car_data_[i].gt4.feel.blend); // (0x34A668, 0x34A788)
     } else { // (0x3B25F0 = 0x344040)
-        const rules::SpeedTables& k = speed_tables_[i];
-        rules::wheel_spin(c, gx_[i].feel.anim, prologue_cars_[i].layout, k.special_x10, c.p.special, F(), k.throttle_share, k.brake_share);
+        const rules::SpeedTables& k = car_data_[i].speed_tables;
+        rules::wheel_spin(c, car_data_[i].gt4.feel.anim, car_data_[i].prologue.layout, k.special_x10, c.p.special, F(), k.throttle_share, k.brake_share);
     }
 }
 
 // The strongest of the step's hits by kind, for the license tests' judge (a car's only at the front and its corners: the part's
 // class under 3, 0x35FE80 with 0x35FBC8; Prologue's 0x3C61D8 with 0x3C5F40).
 void Session::judge_hits() {
-    for (Extra& x : extra_) x.wall_hit = x.car_hit = 0;
+    for (CarData& car : car_data_) car.extra.wall_hit = car.extra.car_hit = 0;
     for (const collide::Hit& h : hits_) {
-        Extra& x = extra_[size_t(h.car)];
+        Extra& x = car_data_[size_t(h.car)].extra;
         if (h.kind == 1 && rules::part_class(h.part) >= 3) continue;
         float& most = h.kind == 0 ? x.wall_hit : x.car_hit;
         most = std::max(most, h.strength.host());
@@ -747,11 +744,11 @@ void Session::collide() {
         prologue_collide_->step(cars_, prologue_contacts_, &hits_);
         for (size_t i = 0; i < cars_.size() && i < prologue_contacts_.size(); ++i) {
             const prologue::Collision::Contact& k = prologue_contacts_[i];
-            extra_[i].contact = k.strength, extra_[i].contact_kind = k.kind, extra_[i].contact_car = k.car;
+            car_data_[i].extra.contact = k.strength, car_data_[i].extra.contact_kind = k.kind, car_data_[i].extra.contact_car = k.car;
         }
         judge_hits();
         for (const collide::Hit& h : hits_) { // (each as it was met: 0x3B9430 -> the conductor's virtual 45)
-            u16& left = prologue_feel_[size_t(h.car)].penalty;
+            u16& left = car_data_[size_t(h.car)].prologue_feel.penalty;
             if (prologue::hit_penalty(cars_[size_t(h.car)], hit_rules_, h.kind, h.part, h.strength, left != 0)) left = u16(hit_rules_.penalty * 60);
         }
         return;
@@ -769,7 +766,7 @@ void Session::collide() {
         in.ghost = c.ghost != 0;
         in.player = c.control == 0 && c.driver_kind == 0;
         // F +0x45C, the steering's value as the input phase (0x349FD0) leaves it; Prologue's 0x348800 of the command
-        if (gt4_rules_) in.steer = gx_[i].input.steer_view;
+        if (gt4_rules_) in.steer = car_data_[i].gt4.input.steer_view;
         else {
             const F v = c.steer_cmd * F::raw(0x40747648), one = F::raw(0x3F800000), minus = F::raw(0xBF800000);
             in.steer = one < v ? one : v < minus ? minus : v;
@@ -792,12 +789,12 @@ void Session::collide() {
     // The hit records (0x350530, in the step's order): the moods, the incident count, the conductor's judge, the pad's record.
     judge_hits();
     for (const collide::Hit& h : hits_)
-        if (!posed(size_t(h.car))) rules::hit(cars_[size_t(h.car)], gx_[size_t(h.car)], mood_tables_, hit_rules_, rules::Judge::Penalty, &pylons_hit_, h.kind, h.part, h.strength);
+        if (!posed(size_t(h.car))) rules::hit(cars_[size_t(h.car)], car_data_[size_t(h.car)].gt4, mood_tables_, hit_rules_, rules::Judge::Penalty, &pylons_hit_, h.kind, h.part, h.strength);
     for (size_t i = 0; i < cars_.size(); ++i) { // 0x3F4C18
         collide::Body& b = bodies_[i];
         ex::Car& c = cars_[i];
         // The hit's record for the in-car view (cond + 0xCAB8 + 0x30 i + 0x1C ..), from the record's velocity before this.
-        if (gt4_rules_) rules::view_jolt(c, {b.cvx, b.cvy, b.cvz}, gx_[i].feel.view, rules::jolt_limits(tables_.feel, course_kind_));
+        if (gt4_rules_) rules::view_jolt(c, {b.cvx, b.cvy, b.cvz}, car_data_[i].gt4.feel.view, rules::jolt_limits(tables_.feel, course_kind_));
         if (!posed(i)) { // (a posed car's record keeps the pose: its owner's machine answers its hits)
             c.pos = {b.cx, b.cy, b.cz};
             c.vel = {b.cvx, b.cvy, b.cvz};
@@ -807,7 +804,7 @@ void Session::collide() {
         // whether a wall or a car was met, and the car: one that was met this step whose edge this body's vertex met
         // (the body's last pair), or whose vertex met this body's edge (that body's last pair), or on whose edge a
         // vertex of this body is held.
-        Extra& x = extra_[i];
+        Extra& x = car_data_[i].extra;
         x.contact = b.car_hit || b.wall_hit ? std::min(b.strength.host(), 1.0f) : 0.0f;
         x.contact_kind = b.car_hit ? 2 : b.wall_hit ? 1 : 0;
         x.contact_car = -1;
@@ -839,23 +836,23 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
         race::CarInput& in = car_inputs[i];
         if (i < inputs.size()) in = inputs[i];
         // (a computer's car: its driver's grip, 0x467470; so a player's car its driver drives, driver kind not 0)
-        const std::array<F, 3>* grip = grips[i] = (in.computer || c.driver_kind != 0) && driver_grip_[i] ? &*driver_grip_[i] : nullptr;
+        const std::array<F, 3>* grip = grips[i] = (in.computer || c.driver_kind != 0) && car_data_[i].driver_grip ? &*car_data_[i].driver_grip : nullptr;
         if (gt4_rules_) {
-            sim::Extra& g = gx_[i];
-            const rules::WheelLayout& l = layouts_[i];
+            sim::Extra& g = car_data_[i].gt4;
+            const rules::WheelLayout& l = car_data_[i].layout;
             rules::save_previous(c, l);                                  // phase 1 (0x343ED0)
             rules::layout7_step(c, g);                                   // phase 2 (0x355E10)
             rules::moods(c, g, mood_tables_, l, tables_.bumps.soft, 0);  // phase 3 (0x35CA60; ❓ no pass-by states: no rival)
-            rules::start_hold(c, countdown, start_counters_[i]);          // (0x34C210 and the car's own counter)
+            rules::start_hold(c, countdown, car_data_[i].start_counter);          // (0x34C210 and the car's own counter)
             { // phase 4 (0x357700; the pit stop's counter 0x35C0B8 not when the caller keeps it: set_pit_hold)
                 const u16 hold = c.hold;
-                if (i < pit_by_caller_.size() && pit_by_caller_[i]) c.hold = 0;
+                if (car_data_[i].pit_by_caller) c.hold = 0;
                 rules::prep(c, g, l, tables_, grip);
                 c.hold = hold;
             }
         } else { // phases 1 and 4 (0x3B2480: Gran Turismo 4's 0x343ED0; 0x3BF608: Prologue's)
-            rules::save_previous(c, prologue_cars_[i].layout);
-            prologue::prep(c, prologue_cars_[i], prologue_feel_[i], prologue_step_, race_.prep.start_count, race_.prep.wear);
+            rules::save_previous(c, car_data_[i].prologue.layout);
+            prologue::prep(c, car_data_[i].prologue, car_data_[i].prologue_feel, prologue_step_, race_.prep.start_count, race_.prep.wear);
         }
     }
     for (size_t i = 0; i < cars_.size(); ++i) {
@@ -865,7 +862,7 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
             continue;
         }
         ex::Car& c = cars_[i];
-        Extra& x = extra_[i];
+        Extra& x = car_data_[i].extra;
         race::CarInput& in = car_inputs[i];
         // The driver's frame: a recorded one, or an analog pad's from the input's fields.
         rules::PadFrame f;
@@ -887,8 +884,8 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
         auto computer_outputs = [&] {
             if (!prologue_) c.full_throttle = 1; // (Prologue's: pad_watched)
             c.throttle_pedal = c.throttle = gt3r::ee::F(std::clamp(in.throttle, 0.0f, 1.0f));
-            if (gt4_rules_) rules::brake_pedal(c, layouts_[i], F(std::clamp(in.brake, 0.0f, 1.0f))); // (0x343D60)
-            else rules::brake_pedal(c, prologue_cars_[i].layout, F(std::clamp(in.brake, 0.0f, 1.0f))); // (0x3B2338 = 0x343D60)
+            if (gt4_rules_) rules::brake_pedal(c, car_data_[i].layout, F(std::clamp(in.brake, 0.0f, 1.0f))); // (0x343D60)
+            else rules::brake_pedal(c, car_data_[i].prologue.layout, F(std::clamp(in.brake, 0.0f, 1.0f))); // (0x3B2338 = 0x343D60)
             c.reverse_req = gt3r::s8(in.reverse ? 1 : 0);
             if (in.shift_lock) c.shift_lockout = in.shift_lock;
             c.shift_req = 0;
@@ -908,22 +905,22 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
             }
             if (c.race_hold != 0 || c.hold != 0 || c.driver_kind == 8) c.clutch_req = F();
             else if (!gt4_rules_) c.clutch_req = one;
-            else if (c.clutch == 0) c.clutch_req = s32(c.rpm) > ((s32(gx_[i].drive.d.up_rpm) * 3) >> 2) ? one : F();
+            else if (c.clutch == 0) c.clutch_req = s32(c.rpm) > ((s32(car_data_[i].gt4.drive.d.up_rpm) * 3) >> 2) ? one : F();
             else c.clutch_req = s32(c.rpm) < s32(c.p.e.idle) ? F() : one;
             // (a hybrid one-speed box's: 0x348368)
-            if (gt4_rules_ && gx_[i].drive.d.kind == 3) rules::hybrid_clutch_request(c);
+            if (gt4_rules_ && car_data_[i].gt4.drive.d.kind == 3) rules::hybrid_clutch_request(c);
         };
 
         if (gt4_rules_) {
-            sim::Extra& g = gx_[i];
-            const rules::WheelLayout& l = layouts_[i];
+            sim::Extra& g = car_data_[i].gt4;
+            const rules::WheelLayout& l = car_data_[i].layout;
             if (decide) decide(i, in);
             // (the masses with the fuel, 0x354AC0, as the fuel's state has them, and the fuel the aids read)
             rules::masses(c, g.drive.fuel, g.chassis.mass, g.body.sprung_mass);
             g.aids.fuel = g.drive.fuel.fuel, g.aids.fuel_capacity = g.drive.fuel.capacity;
             // Phase 5 (0x349FD0): the driver's input, by the control source (a computer's car 2, the B-spec car 1).
             c.control = in.computer ? gt3r::s8(in.control) : 0;
-            rules::post_mail(f, mail_[i], c.control, !in.computer);
+            rules::post_mail(f, car_data_[i].mail, c.control, !in.computer);
             rules::InputRace race;
             race.course_kind = course_kind_;
             rules::InputHooks hk;
@@ -939,8 +936,8 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
                 if (ground_->query(at, h)) a.found = true, a.height = F(h.point.y), a.triangle = u32(u16(gt3r::s16(h.cluster))) << 16 | u32(u16(h.triangle));
                 return a;
             };
-            race.line_heading = line_heading_[i] ? *line_heading_[i] : F();
-            tables_.pad.active_on = line_heading_[i] ? active_on_ : 0;
+            race.line_heading = car_data_[i].line_heading ? *car_data_[i].line_heading : F();
+            tables_.pad.active_on = car_data_[i].line_heading ? active_on_ : 0;
             rules::driver_input(c, g, l, tables_.pad, tables_.steer, race, hk, f);
             rules::stop_count(c, g); // phase 6 (0x35D1D0)
         } else {
@@ -950,11 +947,11 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
             e.flags = f.flags, e.kind = f.kind == 6 && !prologue_ ? 4 : f.kind, e.shift = f.shift, e.steer = f.steer, e.throttle = f.throttle;
             e.brake = f.brake, e.back = f.back, e.third = f.third;
             if (in.computer || (prologue_ && c.driver_kind == 1)) { // (a player's car its driver brings to the line: 0x3DED50)
-                if (prologue_) prologue::pad_watched(c, e, *prologue_, prologue_cars_[i].special_row);
+                if (prologue_) prologue::pad_watched(c, e, *prologue_, car_data_[i].prologue.special_row);
                 computer_outputs();
                 computer_clutch();
             } else {
-                if (prologue_) prologue::driver_input_pad(c, race_.pad, e, course_kind, prologue_cars_[i].layout, *prologue_, prologue_cars_[i].special_row);
+                if (prologue_) prologue::driver_input_pad(c, race_.pad, e, course_kind, car_data_[i].prologue.layout, *prologue_, car_data_[i].prologue.special_row);
             }
         }
     }
@@ -970,43 +967,43 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
             c.steer_cmd = prologue_ ? F(in.steer_angle) : F(std::clamp(in.steer_angle, -lock.host(), lock.host())); // (Prologue's: as it is)
             if (prologue_) prologue::ai_steer_pct(c); // (0x3DDC40)
             // (F +0x45C as the computer's path of 0x349FD0 makes it of the command 0x464F38 wrote)
-            if (gt4_rules_) gx_[i].input.steer_view = rules::steer_unit(c.steer_cmd) * F::raw(0x3F2AACD9);
+            if (gt4_rules_) car_data_[i].gt4.input.steer_view = rules::steer_unit(c.steer_cmd) * F::raw(0x3F2AACD9);
         }
         if (gt4_rules_) {
             // Gran Turismo 4's steering (0x3F7EA8): the angles, the follower, the slip angle's offset and the compliance.
-            sim::Extra& g = gx_[i];
-            rules::wheel_steer(c, g.steer, g.tires, layouts_[i], tables_.steer);
-        } else prologue::wheel_steer(c, prologue_cars_[i], *prologue_);
-        if (gt4_rules_) rules::slip_phase(c, gx_[i], layouts_[i], tables_);
-        else prologue::slip_ratios(c, prologue_cars_[i].tires, prologue_cars_[i].layout, *prologue_);
+            sim::Extra& g = car_data_[i].gt4;
+            rules::wheel_steer(c, g.steer, g.tires, car_data_[i].layout, tables_.steer);
+        } else prologue::wheel_steer(c, car_data_[i].prologue, *prologue_);
+        if (gt4_rules_) rules::slip_phase(c, car_data_[i].gt4, car_data_[i].layout, tables_);
+        else prologue::slip_ratios(c, car_data_[i].prologue.tires, car_data_[i].prologue.layout, *prologue_);
         if (gt4_rules_) {
             // Gran Turismo 4's aids (0x3F79A0): a computer's car (control source 2) by its driver's block, and so a
             // player's car its driver drives (driver kind not 0, not in a pit stop's hold F +0x4BA), 0x3F7828.
-            const ex::Aids* driver = (in.computer || (c.driver_kind != 0 && c.hold == 0)) && driver_aids_[i] ? &*driver_aids_[i] : nullptr;
-            sim::Extra& g = gx_[i];
-            aid_race_.start_speed = pace_kmh_[i];
-            rules::aids(c, g.aids, g.tires, g.drive, layouts_[i], tables_.aids, aid_race_, driver);
+            const ex::Aids* driver = (in.computer || (c.driver_kind != 0 && c.hold == 0)) && car_data_[i].driver_aids ? &*car_data_[i].driver_aids : nullptr;
+            sim::Extra& g = car_data_[i].gt4;
+            aid_race_.start_speed = car_data_[i].pace_kmh;
+            rules::aids(c, g.aids, g.tires, g.drive, car_data_[i].layout, tables_.aids, aid_race_, driver);
         } else { // Prologue's (0x3E0838)
-            if ((in.computer || c.driver_kind != 0) && driver_aids_[i]) c.ai.aids = *driver_aids_[i];
+            if ((in.computer || c.driver_kind != 0) && car_data_[i].driver_aids) c.ai.aids = *car_data_[i].driver_aids;
             prologue::AidRace r;
             r.dirt = loose_, r.speed_cap = aid_race_.speed_cap, r.penalty_cap = aid_race_.start_cap;
-            r.penalty = c.driver_kind != 5 && prologue_feel_[i].penalty != 0;
-            if (r.penalty) --prologue_feel_[i].penalty; // (0x3C5FE8)
-            prologue::aids(c, prologue_cars_[i], prologue_aids_, r, race_.aids);
+            r.penalty = c.driver_kind != 5 && car_data_[i].prologue_feel.penalty != 0;
+            if (r.penalty) --car_data_[i].prologue_feel.penalty; // (0x3C5FE8)
+            prologue::aids(c, car_data_[i].prologue, prologue_aids_, r, race_.aids);
         }
-        if (gt4_rules_) rules::dynamics(c, gx_[i], layouts_[i], tables_, grip);
-        else prologue::dynamics(c, prologue_cars_[i], race_.statics, race_.gears, race_.class_grip, *prologue_);
-        if (gt4_rules_) rules::brake_heat(c, layouts_[i], tables_.brake_heat, gx_[i].drive.d.tire_radius);
-        else prologue::brake_heat(c, prologue_cars_[i].layout, prologue_->brake_heat); // (0x3B3810)
+        if (gt4_rules_) rules::dynamics(c, car_data_[i].gt4, car_data_[i].layout, tables_, grip);
+        else prologue::dynamics(c, car_data_[i].prologue, race_.statics, race_.gears, race_.class_grip, *prologue_);
+        if (gt4_rules_) rules::brake_heat(c, car_data_[i].layout, tables_.brake_heat, car_data_[i].gt4.drive.d.tire_radius);
+        else prologue::brake_heat(c, car_data_[i].prologue.layout, prologue_->brake_heat); // (0x3B3810)
         if (prologue_) prologue::clear_hit(c); // phase 12 (0x3B9280)
-        if (gt4_rules_) rules::clear_hit(gx_[i].phases); // phase 12 (0x350308)
+        if (gt4_rules_) rules::clear_hit(car_data_[i].gt4.phases); // phase 12 (0x350308)
     }
     // (0x34DB30 after phase 12, before the collision step: each car's recent hit's steps counted down)
     if (gt4_rules_)
         for (size_t i = 0; i < cars_.size(); ++i)
-            if (!posed(i)) rules::hit_steps(gx_[i].phases);
+            if (!posed(i)) rules::hit_steps(car_data_[i].gt4.phases);
     // Between phases 12 and 13, where the program takes the other machines' cars in (0x3F1368): the posed cars at the step's end.
-    for (size_t i = 0; i < posed_.size(); ++i)
+    for (size_t i = 0; i < car_data_.size(); ++i)
         if (posed(i)) take_pose(i);
     collide();
     if (near_pass) near_pass();
@@ -1014,14 +1011,14 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
         // Phase 14 (0x3F4638): which cars are near which, the slipstream's targets; phase 15 (0x3F28B8): the part that
         // changes with speed.
         std::vector<rules::NearCar> near(cars_.size());
-        for (size_t i = 0; i < cars_.size(); ++i) near[i] = {&cars_[i], &gx_[i].near};
+        for (size_t i = 0; i < cars_.size(); ++i) near[i] = {&cars_[i], &car_data_[i].gt4.near};
         rules::proximity(near, pairs_, F(road_->length), 0, japan_, simplified_chinese_);
         for (size_t i = 0; i < cars_.size(); ++i)
-            if (!posed(i)) rules::speed_part(cars_[i], gx_[i].near, gx_[i].body.speed_part_kind, gx_[i].chassis.speed_part_state);
+            if (!posed(i)) rules::speed_part(cars_[i], car_data_[i].gt4.near, car_data_[i].gt4.body.speed_part_kind, car_data_[i].gt4.chassis.speed_part_state);
     } else if (prologue_)
     {
         prologue::proximity(cars_, prologue_near_); // phase 14 (0x3DC1C8)
-        for (size_t i = 0; i < cars_.size(); ++i) prologue::part_step(cars_[i], prologue_cars_[i], prologue_feel_[i]); // phase 15 (0x3B1C58)
+        for (size_t i = 0; i < cars_.size(); ++i) prologue::part_step(cars_[i], car_data_[i].prologue, car_data_[i].prologue_feel); // phase 15 (0x3B1C58)
     }
     for (size_t i = 0; i < cars_.size(); ++i) {
         ex::Car& c = cars_[i];
@@ -1033,12 +1030,12 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
         if (gt4_rules_) {
             // Phases 20 .. 22: the tire wear (0x352EA0, by the race's wear rules), the pit flags (0x353218's: the computer
             // drivers' pit flow, sim/ai), the flaps (0x35A678).
-            rules::tire_wear(c, gx_[i].wear, gx_[i].tires, layouts_[i], tables_.wear); // (0x352EA0)
-            rules::flaps(c, layouts_[i], random_state_);
+            rules::tire_wear(c, car_data_[i].gt4.wear, car_data_[i].gt4.tires, car_data_[i].layout, tables_.wear); // (0x352EA0)
+            rules::flaps(c, car_data_[i].layout, random_state_);
         } else { // phases 20 .. 22 (0x3BBBB8, 0x3BBD80 with the race's conductor's pit rule, 0x3C26F0)
-            prologue::tire_wear(c, prologue_cars_[i], race_.prep.wear);
-            prologue::wear_flags(c, prologue_cars_[i], race_.prep.wear, pit_rule_);
-            prologue::flaps(c, prologue_cars_[i], prologue_step_, rng_);
+            prologue::tire_wear(c, car_data_[i].prologue, race_.prep.wear);
+            prologue::wear_flags(c, car_data_[i].prologue, race_.prep.wear, pit_rule_);
+            prologue::flaps(c, car_data_[i].prologue, prologue_step_, rng_);
         }
         publish(i);
     }
@@ -1059,7 +1056,7 @@ void Session::step(std::span<const race::CarInput> inputs, float dt) {
 
 void Session::publish(size_t i) {
     const ex::Car& c = cars_[i];
-    Extra& x = extra_[i];
+    Extra& x = car_data_[i].extra;
     race::CarState& s = states_[i];
     s.forward = to_course(c.fwd), s.up = to_course(c.up);
     // The car's right side: forward x up (the course's frame is right-handed: x, y up, z).
@@ -1089,7 +1086,7 @@ void Session::publish(size_t i) {
     s.contact = x.contact, s.contact_kind = x.contact_kind, s.contact_car = x.contact_car;
     s.wall_hit = x.wall_hit, s.car_hit = x.car_hit;
     {
-        const rules::ViewState& v = gx_[i].feel.view;
+        const rules::ViewState& v = car_data_[i].gt4.feel.view;
         s.jolt = v.jolt != 0, s.jolt_forward = v.jolt_forward.host(), s.jolt_side = v.jolt_side.host();
         s.nod_given = gt4_rules_ && tables_.feel.sway_pitch_on, s.nod = s.nod_given ? v.sway_pitch.host() : 0.0f;
     }
@@ -1103,7 +1100,7 @@ void Session::publish(size_t i) {
         x.airborne[w] = air;
     }
     // (Gran Turismo 4's rules: the body and the wheels where the game draws them.)
-    const bool placed = gt4_rules_ && !prologue_ && i < layouts_.size();
+    const bool placed = gt4_rules_ && !prologue_ && i < car_data_.size();
     s.body_placed = placed;
     for (size_t w = 0; w < 4; ++w) {
         const ex::Wheel& wheel = c.w[w];
@@ -1115,13 +1112,13 @@ void Session::publish(size_t i) {
         // The wheel's center: over the suspension's point at the wheel, a tire radius above the road
         // while the tire is on it; off the ground it hangs where it was at rest under the body.
         const float px = c.pos.x.host() + wheel.hub.x.host(), py = c.pos.z.host() + wheel.hub.z.host(), pz = -(c.pos.y.host() + wheel.hub.y.host());
-        if (placed && w < layouts_[i].count) {
+        if (placed && w < car_data_[i].layout.count) {
             // As the game draws a wheel (RaceCarParamSponsor's virtual 10: 0x344AA8, 0x344B40, 0x344C08), in the body's frame
             // at 0x344040's point (the center of gravity less P +0x50 along the forward axis): across, the wheel's half track at
             // its travel (+0x08); up, its axle's suspension offset (P block +0x0C) less its suspension travel (+0x94), the road's
             // bump in it, loaded or not; along, half the wheelbase (P +0x18) ahead for a wheel ahead of the center of gravity
             // (the layout's byte +0x3C + w above 0), behind for one behind, none at it.
-            const rules::WheelLayout& l = layouts_[i];
+            const rules::WheelLayout& l = car_data_[i].layout;
             const gt3r::s8 fore = gt3r::s8(l.fore_aft[w]);
             const float across = wheel.half_track.host(), up = c.p.susp[l.axle[w] & 1].offset.host() - wheel.susp.host();
             const float along = fore > 0 ? c.p.wheelbase.host() * 0.5f : fore < 0 ? -c.p.wheelbase.host() * 0.5f : 0.0f;
@@ -1151,12 +1148,12 @@ void Session::publish(size_t i) {
     // draw between steps; a step is drawn here as it ends.)
     {
         static constexpr u8 kSlots[4][4] = {{0, 1, 2, 3}, {0, 0, 1, 1}, {0, 0, 1, 2}, {0, 1, 2, 2}};
-        const u8 kind = i < layouts_.size() && layouts_[i].kind < 4 ? layouts_[i].kind : 0;
+        const u8 kind = i < car_data_.size() && car_data_[i].layout.kind < 4 ? car_data_[i].layout.kind : 0;
         for (size_t k = 0; k < 4; ++k) s.flaps[k] = c.w[kSlots[kind][k]].flap.host();
         // The part that changes with speed by the same slots (RaceCarModel::vf3 0x390C90 takes RaceCarParamSponsor's virtual
         // 26, 0x3F2E10, slot by slot until a slot's part is past the kind's: that slot and the later ones keep 0).
-        if (placed && i < gx_.size()) {
-            const sim::Extra& g = gx_[i];
+        if (placed && i < car_data_.size()) {
+            const sim::Extra& g = car_data_[i].gt4;
             for (size_t k = 0; k < 4; ++k) {
                 const F part = rules::speed_part_value(g.body.speed_part_kind, g.chassis.speed_part_state, g.near.speed_part_state2, kSlots[kind][k]);
                 if (part < F()) break;
@@ -1190,7 +1187,7 @@ void Session::publish(size_t i) {
             else if (d > road_->length * 0.5f) --s.lap;
         }
         // The distance's change a step x 60, F +0x650 (0x358608 after the step, across the line by a lap: phase 14 reads it).
-        if (i < gx_.size()) {
+        if (i < car_data_.size()) {
             F rate = F();
             if (x.has_v && road_->length > 0) {
                 const F s(v), was(x.last_v), lap(road_->length), k60 = F::raw(0x42700000);
@@ -1198,15 +1195,15 @@ void Session::publish(size_t i) {
                 else rate = (s + lap * kHalf < was ? (s + lap) - was : s - was) * k60;
             }
             if ((!gt4_rules_ || prologue_) && !course_query_) cars_[i].f3e4 = F(v);
-            gx_[i].near.course_rate = rate;
+            car_data_[i].gt4.near.course_rate = rate;
         }
         // A start place behind the line: the first lap begins when the car crosses it.
         if (!x.has_v && road_->length > 0 && v > road_->length * 0.5f) s.lap = -1;
         x.last_v = v, x.has_v = true;
         s.course_v = v;
     }
-    if (i < shown_.size() && posed(i) && (shown_[i].yaw != 0 || shown_[i].shift.x != 0 || shown_[i].shift.y != 0 || shown_[i].shift.z != 0)) {
-        const Shown& d = shown_[i];
+    if (i < car_data_.size() && posed(i) && (car_data_[i].shown.yaw != 0 || car_data_[i].shown.shift.x != 0 || car_data_[i].shown.shift.y != 0 || car_data_[i].shown.shift.z != 0)) {
+        const Shown& d = car_data_[i].shown;
         const float cs = std::cos(d.yaw), sn = std::sin(d.yaw);
         auto turn = [&](const Vec3& q) { return Vec3{q.x * cs + q.z * sn, q.y, q.z * cs - q.x * sn}; };
         auto move = [&](const Vec3& q) {
@@ -1224,24 +1221,26 @@ void Session::publish(size_t i) {
 
 void Session::set_posed(size_t car, bool on) {
     if (car >= cars_.size()) return;
-    posed_.resize(cars_.size(), 0), shown_.resize(cars_.size());
-    posed_[car] = on ? 1 : 0;
+    if (!pose_state_initialized_) {
+        for (CarData& c : car_data_) c.posed = false, c.shown = {};
+        pose_state_initialized_ = true;
+    }
+    car_data_[car].posed = on;
 }
 
 void Session::pose(size_t car, const Session& from, size_t other) {
     if (car >= cars_.size() || other >= from.cars_.size()) return;
-    poses_.resize(cars_.size());
-    Pose& p = poses_[car];
+    Pose& p = car_data_[car].pose;
     p.set = true;
-    p.car = from.cars_[other], p.gt4 = from.gx_[other], p.own = from.extra_[other];
+    p.car = from.cars_[other], p.gt4 = from.car_data_[other].gt4, p.own = from.car_data_[other].extra;
     p.emits.clear();
     for (const rules::TireEmit& e : from.emits_)
         if (e.car == from.cars_[other].index) p.emits.push_back(e);
 }
 
 void Session::take_pose(size_t car) {
-    if (car >= poses_.size() || !poses_[car].set) return;
-    Pose& p = poses_[car];
+    if (car >= car_data_.size() || !car_data_[car].pose.set) return;
+    Pose& p = car_data_[car].pose;
     p.set = false;
     const ex::Car old = cars_[car];
     ex::Car& c = cars_[car];
@@ -1251,16 +1250,16 @@ void Session::take_pose(size_t car) {
     c.finished = old.finished, c.rank = old.rank;
     c.hit_rumble = old.hit_rumble, c.f3e4 = old.f3e4;
     c.time_scale = old.time_scale;
-    const rules::NearExtra near = gx_[car].near;
-    const auto ended = gx_[car].phases.finished;
-    gx_[car] = p.gt4;
-    gx_[car].phases.finished = ended;
-    rules::NearExtra& n = gx_[car].near; // (who is near it is this race's; the part that changes with speed its own)
+    const rules::NearExtra near = car_data_[car].gt4.near;
+    const auto ended = car_data_[car].gt4.phases.finished;
+    car_data_[car].gt4 = p.gt4;
+    car_data_[car].gt4.phases.finished = ended;
+    rules::NearExtra& n = car_data_[car].gt4.near; // (who is near it is this race's; the part that changes with speed its own)
     const rules::NearExtra part = n;
     n = near;
     n.speed_lo = part.speed_lo, n.speed_hi = part.speed_hi, n.speed_rate = part.speed_rate;
     n.speed_state = part.speed_state, n.speed_state2 = part.speed_state2, n.speed_part_state2 = part.speed_part_state2;
-    Extra& x = extra_[car];
+    Extra& x = car_data_[car].extra;
     for (size_t w = 0; w < 4; ++w) {
         x.kinds[w] = p.own.kinds[w], x.materials[w] = p.own.materials[w];
         if (!x.rest_set[w]) x.rest_drop[w] = p.own.rest_drop[w], x.rest_set[w] = p.own.rest_set[w];
@@ -1272,7 +1271,7 @@ void Session::take_pose(size_t car) {
 }
 
 void Session::set_shown(size_t car, const Shown& s) {
-    if (car < shown_.size()) shown_[car] = s;
+    if (pose_state_initialized_ && car < cars_.size()) car_data_[car].shown = s;
 }
 
 void Session::set_ghost(size_t car, bool on) {
@@ -1282,16 +1281,16 @@ void Session::set_ghost(size_t car, bool on) {
 Session::Given Session::given(size_t car) const {
     Given g;
     if (car >= cars_.size()) return g;
-    g.line_heading = car < line_heading_.size() ? line_heading_[car] : std::nullopt;
-    g.line_mode = gx_[car].input.driver_32;
+    g.line_heading = car_data_[car].line_heading;
+    g.line_mode = car_data_[car].gt4.input.driver_32;
     g.pit_flags = u8(cars_[car].x535 & ~0x10);
     return g;
 }
 
 void Session::give(size_t car, const Given& g) {
     if (car >= cars_.size()) return;
-    if (car < line_heading_.size()) line_heading_[car] = g.line_heading;
-    gx_[car].input.driver_32 = g.line_mode;
+    car_data_[car].line_heading = g.line_heading;
+    car_data_[car].gt4.input.driver_32 = g.line_mode;
     set_pit_flags(car, g.pit_flags);
 }
 
@@ -1308,27 +1307,21 @@ std::unique_ptr<Session> Session::solo(size_t car) const {
     for (collide::Point& q : s->bodies_[0].p) q.flags = 0;
     collide::pair_tables(s->bodies_);
     s->body_cars_.resize(1);
-    s->extra_ = {extra_[car]};
-    s->gx_ = {gx_[car]};
-    s->layouts_ = {layouts_[car]};
-    s->speed_tables_ = {speed_tables_[car]};
-    s->driver_aids_ = {driver_aids_[car]};
-    s->driver_grip_ = {driver_grip_[car]};
+    s->car_data_ = {car_data_[car]};
+    s->car_data_[0].mail = {}; // the prediction has no controller's mail
+    s->car_data_[0].pit_by_caller = false;
+    s->car_data_[0].posed = false;
+    s->car_data_[0].shown = {};
+    s->car_data_[0].pose = {};
+    s->pose_state_initialized_ = false;
     s->aid_race_ = aid_race_, s->mood_tables_ = mood_tables_, s->hit_rules_ = hit_rules_;
-    s->mail_.resize(1);
-    if (car < wheel_options_.size()) s->wheel_options_ = {wheel_options_[car]};
     s->active_on_ = active_on_;
-    s->hold_heading_ = {hold_heading_[car]};
-    s->line_heading_ = {line_heading_[car]};
     s->tables_ = tables_, s->start_tables_ = start_tables_;
-    s->start_counters_ = {start_counters_[car]};
-    s->pace_kmh_ = {pace_kmh_[car]};
     s->gt4_ready_ = gt4_ready_, s->gt4_rules_ = gt4_rules_, s->japan_ = japan_, s->simplified_chinese_ = simplified_chinese_, s->pit_rule_ = pit_rule_;
-    s->specs_ = {specs_[car]}, s->equipment_ = {equipment_[car]}, s->blocks_ = {blocks_[car]};
     s->states_ = {states_[car]};
     s->rng_ = rng_, s->random_state_ = random_state_;
     s->crossings_set_ = crossings_set_;
-    if (car < back_.size()) s->back_ = {back_[car]};
+    s->back_set_ = back_set_;
     s->loose_ = loose_, s->course_kind_ = course_kind_, s->course_road_ = course_road_;
     s->steps_ = steps_;
     return s;
@@ -1336,16 +1329,16 @@ std::unique_ptr<Session> Session::solo(size_t car) const {
 
 void Session::save(size_t i, Memory& m) const {
     if (i >= cars_.size()) return;
-    m.car = cars_[i], m.gt4 = gx_[i], m.own = extra_[i], m.body = bodies_[i], m.mail = mail_[i];
+    m.car = cars_[i], m.gt4 = car_data_[i].gt4, m.own = car_data_[i].extra, m.body = bodies_[i], m.mail = car_data_[i].mail;
     m.random = random_state_, m.countdown = countdown_, m.steps = steps_;
-    if (i < blocks_.size()) m.block = blocks_[i];
+    m.block = car_data_[i].block;
 }
 
 void Session::restore(size_t i, const Memory& m) {
     if (i >= cars_.size()) return;
-    cars_[i] = m.car, gx_[i] = m.gt4, extra_[i] = m.own, bodies_[i] = m.body, mail_[i] = m.mail;
+    cars_[i] = m.car, car_data_[i].gt4 = m.gt4, car_data_[i].extra = m.own, bodies_[i] = m.body, car_data_[i].mail = m.mail;
     random_state_ = m.random, countdown_ = m.countdown, steps_ = m.steps;
-    if (i < blocks_.size()) blocks_[i] = m.block;
+    car_data_[i].block = m.block;
 }
 
 void Session::apply_impulse(size_t car, float x, float z, float jx, float jz) {
@@ -1363,7 +1356,7 @@ void Session::settle_moved(size_t i, ex::Vec3 was) {
     ex::Car& c = cars_[i];
     const F dx = c.pos.x - was.x, dy = c.pos.y - was.y, dz = c.pos.z - was.z;
     rules::body_axes(c);
-    rules::hub_offsets(c, layouts_[i]);
+    rules::hub_offsets(c, car_data_[i].layout);
     if (dx == k0 && dy == k0 && dz == k0) return;
     // The wheels' ground points move with the car (until its next step asks the road again).
     for (size_t w = 0; w < 4; ++w) {

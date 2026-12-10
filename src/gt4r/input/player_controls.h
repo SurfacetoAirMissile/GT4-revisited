@@ -39,6 +39,8 @@ struct WheelSettings {
 // it presses the key the player's button configuration gives Special (the Driving Force Pro's R2, the Driving Force's R1, the
 // DualShock 2's R1), so the game reads it as its own.
 constexpr size_t kNitrousControl = 0;
+constexpr size_t kFreeRoamResetControl = 1;
+constexpr size_t kFreeRoamTeleportControl = 2;
 // Named and given its default; before the bindings are loaded.
 void register_extra_controls();
 // The control held on the player's pads.

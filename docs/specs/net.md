@@ -103,6 +103,7 @@ second; a race datagram about 132 bytes):
 | pad frames, the last three | the first 16 of the frame's 32 bytes: +0 the axes' flags, +1 the controller's kind, +2 the shift, +4 the steering, +8 .. +0x0E the pedals and axes. **The nitrous button (+7) travels in bit 3 of the kind** (the kinds are 0 .. 6) |
 | entry | the gearbox's style, the wheel's kind F +0x443, ASM and TCS, the control source F +0x466, the driver's kind F +0x467 |
 | race clock | 1/3000 s, 50 a step; the countdown negative |
+| relocation | the shared snapshot's `respawned` flag (not a GT4 record): an owner-placed car carries its new position and motion in the regular snapshot, and the marker exempts the displacement from the teleport plausibility check for 30 states |
 
 A car the computer drives (after its finish, down the pit lane, B-spec) sends its pedals as its
 frame and the steering command with its motion (control source 1 or 2).
@@ -300,6 +301,8 @@ laps apart, once one has finished, before the first state, after its player left
 | A player gone | his car leaves the race; the others race on | the race ends (`DISCONNECTED`) |
 | Connection lost | our car races on alone | the race ends |
 | Plausibility | speed, jumps, acceleration and motion of the others' cars by the engine's checks, reported to the host | none |
+
+Free-roam reset and teleport are local controls. A reset finds a nearby road surface and stands the local car there; teleport chooses a player and places the local car clear of it, behind or beside it. Both stop the car. The regular state snapshot carries the resulting position and motion. The owner marks the snapshots as `respawned` for 30 states, so the existing plausibility check does not mistake the move for an unexplained jump. The free-roam minimal HUD preference is local to the player's copy and is not sent in the room record.
 
 ### Online credits payout
 

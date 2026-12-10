@@ -83,6 +83,13 @@ void RaceFlow::begin(const FlowSetup& given, std::span<const CarState> cars) {
     sort_order(cars);
 }
 
+void RaceFlow::rebase(size_t car, float course_v) {
+    if (car >= cars_.size()) return;
+    cars_[car].prev_v = course_v;
+    cars_[car].has_v = true;
+    cars_[car].back = 0;
+}
+
 float RaceFlow::progress(size_t i, const CarState& c) const {
     // Behind the line before the first crossing.
     const float v = cars_[i].counter == 0 && c.course_v > setup_.lap_length * 0.5f ? c.course_v - setup_.lap_length : c.course_v;

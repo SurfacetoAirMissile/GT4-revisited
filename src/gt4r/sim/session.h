@@ -122,7 +122,7 @@ public:
     // cars stay); the session's time does not advance.
     void hold_once(std::span<const race::CarInput> inputs, const Decider& decide = {}, const std::function<void()>& near_pass = {});
     // The steps of its hold a car has left (0x34C1C8: the race's countdown and its own): its own start's hold here.
-    u32 start_counter(size_t car) const { return car < start_counters_.size() ? start_counters_[car] : 0; }
+    u32 start_counter(size_t car) const { return car < car_data_.size() ? car_data_[car].start_counter : 0; }
     // The race's countdown (the race information's +0xBC): `steps` steps from the next, counted down one a step, the
     // cars held and the session's time standing while it runs. 0 ends it.
     void set_countdown(u32 steps) { countdown_ = steps; }
@@ -137,16 +137,16 @@ public:
     // Whether set_crossings, set_back_crossings, set_rank or count_rolling would change anything now (false: the call leaves
     // the session as it is; a race's log leaves such a call out).
     bool crossings_change(size_t car, int n) const;
-    bool back_crossings_change(size_t car, u8 n) const { return car < cars_.size() && (back_.size() < cars_.size() || back_[car] != n); }
+    bool back_crossings_change(size_t car, u8 n) const { return car < cars_.size() && (!back_set_ || car_data_[car].back != n); }
     bool rank_change(size_t car, int place) const;
     bool rolling_counts(size_t car) const;
     // A car's backward crossings of the line not yet taken back (F + 0x4B0, the lap step 0x358608: +1 over the line backwards,
     // at most 250; a forward crossing takes one back instead of counting a lap): the pits read it (0x343C20). 0 unless set.
     void set_back_crossings(size_t car, u8 n) {
-        if (back_.size() < cars_.size()) back_.resize(cars_.size());
-        if (car < back_.size()) back_[car] = n;
+        back_set_ = true;
+        if (car < cars_.size()) car_data_[car].back = n;
     }
-    u8 back_crossings(size_t car) const { return car < back_.size() ? back_[car] : 0; }
+    u8 back_crossings(size_t car) const { return car < cars_.size() ? car_data_[car].back : 0; }
     // A car's place in the race (F + 0x4AF, 1 the leader).
     void set_rank(size_t car, int place);
     // A car held in its rolling start (F + 0x467 = 1: its computer driver drives it, the rolling start's pace caps it,
@@ -160,6 +160,9 @@ public:
     // course's x, -z, y; z the road's height there): the pose (0x3630C0), 0x3455F0 and the standing start (0x363560).
     // For a pit stop; Gran Turismo 4's rules only.
     void place_standing(size_t car, gt3r::ee::F x, gt3r::ee::F y, gt3r::ee::F z, gt3r::ee::F heading);
+    // The same placement for an intentional reset/teleport. The next published position becomes a new course-progress baseline,
+    // so the move itself is not read as a lap crossing.
+    void reposition_standing(size_t car, gt3r::ee::F x, gt3r::ee::F y, gt3r::ee::F z, gt3r::ee::F heading);
     // A car stopped in its pit box (0x363560, the standing state where it is; the hold turns it to `heading`, 0x36AE20), and turned
     // there at once (the pass at the stop's second step: F +0x570 and the axes).
     void stop_in_box(size_t car, gt3r::ee::F heading);
@@ -179,7 +182,7 @@ public:
     // A car's record in the vehicle step (the engine's mirror of the car record).
     const gt3r::sim::exact::Car& record(size_t i) const { return cars_[i]; }
     // Each car's spec as built for this course.
-    const Spec& spec(size_t i) const { return specs_[i]; }
+    const Spec& spec(size_t i) const { return car_data_[i].spec; }
     // A car's time scale (1: normal; its step is time_scale / 60 s): what a rubber band sets per car
     // (the record's F +0x524). Set it before a step; it holds until set again. As raw EE float bits,
     // so a caller's EE arithmetic carries through unchanged.
@@ -201,15 +204,14 @@ public:
     // The driver's kind F +0x467 (Prologue's +0x538) as its driver has it after the car's run (ai::Field::kind; 8 parked).
     void set_ended_kind(size_t i, u8 kind) { cars_[i].driver_kind = kind; }
     // A car's Gran Turismo 4 part of the record (record.h) and wheel layout.
-    const sim::Extra& gt4_record(size_t i) const { return gx_[i]; }
+    const sim::Extra& gt4_record(size_t i) const { return car_data_[i].gt4; }
     // The steering wheel's force of the last step (the pad block's +0x02: 0x80 centered, 0x80 - the force (-1 .. 1) x 127;
     // rules::steer_force, or the engine's on its own rules).
     u8 steer_force(size_t i) const { return cars_[i].steer_force; }
     // A car's controller's own wheel options (RaceInput::vf4: the Driving Force Pro's POWER 0 .. 2, the strength's index, and its
     // POWER_ASSIST, the steering change's factor on; 1 and 1 without them). They hold until set again.
     void set_wheel_options(size_t car, gt3r::s16 strength, gt3r::s16 turn_factor) {
-        if (car >= wheel_options_.size()) wheel_options_.resize(car + 1, {gt3r::s16(1), gt3r::s16(1)});
-        wheel_options_[car] = {std::clamp<gt3r::s16>(strength, 0, 2), turn_factor};
+        if (car < cars_.size()) car_data_[car].wheel_options = {std::clamp<gt3r::s16>(strength, 0, 2), turn_factor};
     }
     // The hits of the last step in the program's order (0x350530: the car, 0 a wall, 1 a car, 2 a pylon, the part, the strength).
     const std::vector<collide::Hit>& hits() const { return hits_; }
@@ -226,17 +228,17 @@ public:
     void set_line_heading(size_t car, gt3r::ee::F heading, std::optional<u8> mode = {});
     // For gt4r_diff's whole-step comparison: a car's state set as a whole (the engine's mirror and Gran Turismo 4's
     // part), and its collision body.
-    void load_state(size_t i, const gt3r::sim::exact::Car& c, const sim::Extra& x) { cars_[i] = c, gx_[i] = x; }
+    void load_state(size_t i, const gt3r::sim::exact::Car& c, const sim::Extra& x) { cars_[i] = c, car_data_[i].gt4 = x; }
     // A car put at a moment of a recorded race (a free run's recording: its record at the line); its laps from 0.
     void load_moment(size_t i, const gt3r::sim::exact::Car& c, const sim::Extra& x);
     // And Prologue's part of a car (rules_prologue.h; a session running Prologue's step).
-    const prologue::CarPart& prologue_part(size_t i) const { return prologue_cars_[i]; }
-    void load_prologue_part(size_t i, const prologue::CarPart& x) { prologue_cars_[i] = x; }
+    const prologue::CarPart& prologue_part(size_t i) const { return car_data_[i].prologue; }
+    void load_prologue_part(size_t i, const prologue::CarPart& x) { car_data_[i].prologue = x; }
     // Prologue's collision step (collide_prologue.h; null on Gran Turismo 4's disc).
     const prologue::Collision* prologue_collision() const { return prologue_collide_.get(); }
     collide::Body& body(size_t i) { return bodies_[i]; }
     const collide::Body& body(size_t i) const { return bodies_[i]; }
-    const rules::WheelLayout& wheel_layout(size_t i) const { return layouts_[i]; }
+    const rules::WheelLayout& wheel_layout(size_t i) const { return car_data_[i].layout; }
     // The wheels' emits of the last step (0x3668F0 in phase 19: the smoke, dust and spray the program hands the course's
     // effects), car by car in the step's order.
     const std::vector<rules::TireEmit>& tire_emits() const { return emits_; }
@@ -267,10 +269,10 @@ public:
     // flow's own test), a wheel's tread wear (+0xAC) and wear grip (+0x50); new tires on a wheel (0x362E58); the fuel set.
     // A car's condition block as the race has left it (F + 0x5D8).
     std::array<u8, 0x20> condition(size_t i) const;
-    float fuel(size_t i) const { return gx_[i].drive.fuel.fuel.host(); }
-    float tank(size_t i) const { return gx_[i].drive.fuel.capacity.host(); }
-    float fuel_distance(size_t i) const { return gx_[i].drive.fuel.economy_distance.host(); }
-    float fuel_used(size_t i) const { return gx_[i].drive.fuel.economy_used.host(); }
+    float fuel(size_t i) const { return car_data_[i].gt4.drive.fuel.fuel.host(); }
+    float tank(size_t i) const { return car_data_[i].gt4.drive.fuel.capacity.host(); }
+    float fuel_distance(size_t i) const { return car_data_[i].gt4.drive.fuel.economy_distance.host(); }
+    float fuel_used(size_t i) const { return car_data_[i].gt4.drive.fuel.economy_used.host(); }
     void set_fuel(size_t i, gt3r::ee::F liters);
     float tread(size_t i, int wheel) const { return cars_[i].w[size_t(wheel)].wear.host(); }
     float wear_grip(size_t i, int wheel) const { return cars_[i].w[size_t(wheel)].wear_grip.host(); }
@@ -285,8 +287,8 @@ public:
     void change_tires(size_t car, const Spec& spec, const Program& program, u32 axles);
     void retune_tires(size_t car, const Program& program, u32 axles);
     // The entry's equipment, and the car's parameter block as its set-up built it and the tire changes since left it.
-    const Equipment& equipment(size_t i) const { return equipment_[i]; }
-    const ParamBlock& params(size_t i) const { return blocks_[i]; }
+    const Equipment& equipment(size_t i) const { return car_data_[i].equipment; }
+    const ParamBlock& params(size_t i) const { return car_data_[i].block; }
     // The flaps' random stream (the program's 0x874D50), for gt4r_diff's whole step.
     void set_random_state(u32 state) { random_state_ = state; }
     // Prologue's (the VU0's R), likewise.
@@ -294,7 +296,7 @@ public:
     // A car's shift byte (car +0x83; 128: none): its gearbox's shift speeds times it / 128 while a B-spec driver drives it
     // (control source 1, 0x3F1E30). Holds until set again.
     // The car's rating, the parameter block's +0xFE0 (0x3F86E8: 0.01 .. 1), which the B-spec skill classes cars by.
-    float rating(size_t i) const { return gx_[i].drive.rating.host(); }
+    float rating(size_t i) const { return car_data_[i].gt4.drive.rating.host(); }
     // 0x36BF68: the gear the gearbox picks for a speed (m/s) on car i (the race display's suggested gear): 0 backwards, 1 for a
     // one-speed or stepless box of kind 1, else the lowest whose up-shift speed (less 2,000 rpm in first, 500 after; a B-spec
     // driver's factor in it) the speed is under, else the top gear.
@@ -305,24 +307,24 @@ public:
         if (car < cars_.size() && gt4_rules_ && kind != 1 && cars_[car].driver_kind != 1) cars_[car].driver_kind = decltype(cars_[car].driver_kind)(kind);
     }
     void set_finished(size_t car) { // (F +0x4B2)
-        if (car < cars_.size() && gt4_rules_) cars_[car].finished = 1, gx_[car].phases.finished = 1;
+        if (car < cars_.size() && gt4_rules_) cars_[car].finished = 1, car_data_[car].gt4.phases.finished = 1;
     }
     // F +0x62E, one byte the hits' penalty and the pit flow share: the arcade's "Passing pit lane" penalty sets 1 (0x35FE18,
     // the rule block's +0x4A = 0xFF), the pit flow takes it as a pad car's pit visit asked (2 on the lane, 0 out of its end:
     // 0x35B060), and a new penalty waits while it is not 0.
-    u8 pit_mark(size_t car) const { return car < gx_.size() ? gx_[car].phases.penalty_marked : 0; }
+    u8 pit_mark(size_t car) const { return car < car_data_.size() ? car_data_[car].gt4.phases.penalty_marked : 0; }
     void set_pit_mark(size_t car, u8 v) {
-        if (car < gx_.size()) gx_[car].phases.penalty_marked = v;
+        if (car < car_data_.size()) car_data_[car].gt4.phases.penalty_marked = v;
     }
     void set_pit_flags(size_t car, u8 flags) {
         if (car < cars_.size() && gt4_rules_) cars_[car].x535 = u8((cars_[car].x535 & 0x10) | (flags & ~0x10));
     }
     // A driver's pace level (car +0x81, D +0x6D: 0 .. 4; 2 as the set-up leaves it): the TCS target's factor of a B-spec driver's car.
     void set_pace_level(size_t car, int level) {
-        if (car < gx_.size()) gx_[car].aids.tcs_class = u8(level);
+        if (car < car_data_.size()) car_data_[car].gt4.aids.tcs_class = u8(level);
     }
     void set_shift_factor(size_t i, u8 factor) {
-        if (i < gx_.size()) gx_[i].drive.shift_factor = factor;
+        if (i < car_data_.size()) car_data_[i].gt4.drive.shift_factor = factor;
     }
 
     // ---- online races (docs/specs/net.md "Race"): cars their owners' machines run ----
@@ -331,7 +333,7 @@ public:
     // phases 1 .. 12 and 15 .. 22 but keeps it in the collision step, whose result for it is thrown away (its
     // body moves along the posed motion), and in phase 14 (the others' slipstream).
     void set_posed(size_t car, bool on);
-    bool posed(size_t car) const { return car < posed_.size() && posed_[car] != 0; }
+    bool posed(size_t car) const { return pose_state_initialized_ && car < car_data_.size() && car_data_[car].posed; }
     // Car `car`'s record from car `other` of another session (its prediction, run on one car alone): all of it but what the
     // race here keeps (the index, the laps, the place, the race's end, the ghost flag, who is near it).
     void pose(size_t car, const Session& from, size_t other = 0);
@@ -362,8 +364,8 @@ public:
     void set_slipstream(size_t car, gt3r::ee::F x) {
         if (car < cars_.size()) cars_[car].slip_target = x;
     }
-    std::optional<gt3r::ee::F> line_heading(size_t car) const { return car < line_heading_.size() ? line_heading_[car] : std::nullopt; }
-    u8 line_mode(size_t car) const { return car < gx_.size() ? gx_[car].input.driver_32 : 0; }
+    std::optional<gt3r::ee::F> line_heading(size_t car) const { return car < car_data_.size() ? car_data_[car].line_heading : std::nullopt; }
+    u8 line_mode(size_t car) const { return car < car_data_.size() ? car_data_[car].gt4.input.driver_32 : 0; }
     // All the step keeps of a car, to run on from again.
     struct Memory;
     void save(size_t car, Memory& m) const;
@@ -398,6 +400,39 @@ private:
         int contact_car = -1;
         float wall_hit = 0, car_hit = 0; // (race::CarState::wall_hit, car_hit)
     };
+    struct Pose { // a posed car's record for the end of the coming step
+        bool set = false;
+        gt3r::sim::exact::Car car;
+        sim::Extra gt4;
+        Extra own;
+        std::vector<rules::TireEmit> emits;
+    };
+    // Per-car state kept beside the engine's contiguous car records, collision buffers, and published states.
+    // Keeping this together makes a one-car prediction copy the whole car-specific context in one operation.
+    struct CarData {
+        Extra extra;
+        sim::Extra gt4;
+        rules::WheelLayout layout;
+        rules::SpeedTables speed_tables;
+        std::optional<gt3r::sim::exact::Aids> driver_aids;
+        std::optional<std::array<gt3r::ee::F, 3>> driver_grip;
+        rules::PadMail mail;
+        std::array<gt3r::s16, 2> wheel_options{gt3r::s16(1), gt3r::s16(1)};
+        std::optional<gt3r::ee::F> hold_heading;
+        std::optional<gt3r::ee::F> line_heading;
+        bool pit_by_caller = false;
+        u32 start_counter = 0;
+        u8 pace_kmh = 0;
+        prologue::CarPart prologue;
+        prologue::FeelPart prologue_feel;
+        Spec spec;
+        Equipment equipment;
+        ParamBlock block;
+        u8 back = 0;
+        bool posed = false;
+        Shown shown;
+        Pose pose;
+    };
     void place(size_t i, const course::Runway::Place& at, bool by_front = true, s32 hint = -1, const gt3r::ee::F* line_heading = nullptr);
     void setup(size_t i, const course::Runway::Place& at, int kind, float speed, bool fuel, const Entry::LineStart* line, gt3r::s8 control, u8 driver,
                const std::function<bool(gt3r::ee::F)>& open_throttle);
@@ -418,29 +453,18 @@ private:
     std::shared_ptr<collide::Walls> walls_;
     std::vector<collide::Body> bodies_;
     std::vector<collide::CarIn> body_cars_;
-    std::vector<Extra> extra_;
-    std::vector<sim::Extra> gx_;
-    std::vector<rules::WheelLayout> layouts_;
-    std::vector<rules::SpeedTables> speed_tables_; // (0x35DE20's, per car: its special row)
+    // `cars_`, the collision buffers, and `states_` stay separate because their APIs consume contiguous ranges.
+    std::vector<CarData> car_data_;
     std::vector<rules::TireEmit> emits_;           // the last step's wheels' emits (0x3668F0)
-    std::vector<std::optional<gt3r::sim::exact::Aids>> driver_aids_; // a computer driver's aid block per car
-    std::vector<std::optional<std::array<gt3r::ee::F, 3>>> driver_grip_; // and its grip by tire class
     rules::AidRace aid_race_;
     rules::NearPairs pairs_; // phase 14's tables of the cars' pairs
     rules::MoodTables mood_tables_;
     rules::HitRules hit_rules_;             // (the rule block's +0x46 .. +0x4A: all 0 in a single race)
     s16 pylons_hit_ = 0;                    // cond + 0x1003C
-    std::vector<rules::PadMail> mail_;      // each car's request to its controller (a pit stop's answer, a B-spec command)
-    std::vector<std::array<gt3r::s16, 2>> wheel_options_; // set_wheel_options
     std::vector<collide::Hit> hits_;        // the collision step's hits this step
     u32 active_on_ = 0;                     // the active steering's switch as the controls' tables have it (0x84357C)
-    std::vector<std::optional<gt3r::ee::F>> hold_heading_; // a car stood in its pit box: the box's heading (the hold's, 0x46BE70)
-    std::vector<std::optional<gt3r::ee::F>> line_heading_; // each car's driving line's heading, when its caller gives it
-    std::vector<u8> pit_by_caller_;         // the car's hold counter is its caller's (set_pit_hold)
     rules::Tables tables_;
     rules::StartTables start_tables_;
-    std::vector<u32> start_counters_; // each car's own start hold counter (conductor + 0xCBFC + 4 i: 0 in a single race)
-    std::vector<u8> pace_kmh_;        // each car's rolling start's pace (0x3F7880: the entry's speed, km/h)
     u32 countdown_ = 0;               // the race's countdown (the race information's +0xBC)
     bool holding_ = false;            // (hold_once's step)
     bool gt4_ready_ = false, gt4_rules_ = false;
@@ -448,8 +472,6 @@ private:
     bool simplified_chinese_ = false; // SCCS-60002 v1.00's (docs/specs/physics.md "The Simplified Chinese release's rules")
     // Prologue's program: its own step (rules_prologue.h) in place of the engine's routines it does not share.
     std::optional<prologue::Tables> prologue_;
-    std::vector<prologue::CarPart> prologue_cars_;
-    std::vector<prologue::FeelPart> prologue_feel_; // (phase 19's bookkeeping and feel, feel_prologue.h)
     rules::FeelTables prologue_feel_tables_;
     rules::SlideTables prologue_slide_;
     prologue::ForceTables prologue_force_; // (0x3BC7F0's tables)
@@ -459,31 +481,19 @@ private:
     prologue::StepTables prologue_step_; // (phases 4 and 22's tables: phases_prologue.h)
     prologue::PitRule pit_rule_;         // (the conductor's virtuals 43 and 39)
     std::vector<prologue::Collision::Contact> prologue_contacts_;
-    std::vector<Spec> specs_;
-    std::vector<Equipment> equipment_; // (each entry's)
-    std::vector<ParamBlock> blocks_;   // each car's parameter block (Gran Turismo 4's rules)
     void reload_tires(size_t car, const Program& program);
     std::vector<race::CarState> states_;
     std::vector<std::string> notes_;
     gt3r::Vu0Random rng_;
     bool crossings_set_ = false;
-    std::vector<u8> back_; // (set_back_crossings)
+    bool back_set_ = false; // (set_back_crossings has initialized the cars' bytes)
+    bool pose_state_initialized_ = false; // (set_posed has initialized the network-only flags and shown offsets)
     u32 random_state_ = 0; // (the program's shared random stream, 0x874D50, for the flaps: ours from 0)
     bool loose_ = false;
     u8 course_kind_ = 0, course_road_ = 0;
     float pending_ = 0;
     u64 steps_ = 0;
-    std::vector<u8> posed_;
-    std::vector<Shown> shown_;
     std::vector<CarContact> car_contacts_;
-    struct Pose { // a posed car's record for the end of the coming step
-        bool set = false;
-        gt3r::sim::exact::Car car;
-        sim::Extra gt4;
-        Extra own;
-        std::vector<rules::TireEmit> emits;
-    };
-    std::vector<Pose> poses_;
     void take_pose(size_t car);
 };
 

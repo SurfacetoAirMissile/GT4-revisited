@@ -39,10 +39,13 @@ and resolves car-to-car collisions in phase 13. Free roam builds directly on thi
      remote player's `CarVisual` and `Session::solo` in place while keeping the session alive.
 
 4. **Free-roam controls & HUD**
-   - Reset car to nearest road point (`RoadGround::at_place` / `road_middle`).
-   - Teleport to another player's position (offset safely behind or beside them).
-   - Minimal HUD option (speed, gear, tachometer, player list/minimap; hide lap and position
-     counters).
+   - Rebindable reset and teleport controls, active only in a free-roam room. Reset places the car
+     upright and stopped at the nearest road point (`RoadGround::at_place` / `road_middle`).
+   - Choose a player, then teleport to a clear road point safely behind or beside that car. The
+     player who teleports stops; the target's car is not moved.
+   - Settings > Online races > **Free-roam minimal HUD** is local to this copy and off by default.
+     When on, it shows the speed, gear, tachometer, player names and minimap without lap, position,
+     time or car-name counters.
 
 ---
 

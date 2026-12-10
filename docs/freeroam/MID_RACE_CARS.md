@@ -1,8 +1,8 @@
 # Cars changing in a running race
 
-Status: design. Nothing described here is implemented yet. It is the work behind Stage 1, steps 2 and
-3, of [README.md](README.md): a player joins a free roam that is already running, and a player changes
-the car he drives without leaving it.
+Status: design. The running-race car changes described here are not implemented yet. It is the work
+behind Stage 1, steps 2 and 3, of [README.md](README.md): a player joins a free roam that is already
+running, and a player changes the car he drives without leaving it.
 
 ## Why the refactor is necessary
 
@@ -148,10 +148,9 @@ The work follows the layers above, from the bottom up.
   heading, velocity, angular velocity, wheel state). Fuel, tire wear, and the odometer come from the
   new car's condition block (`Entry::condition`), not from the old car. The collision bodies and pair
   tables are rebuilt after either operation.
-- `solo` copies the per-car state from the main session. Either it keeps the hand-written copies and
-  gains the new members, or the per-car members are grouped in one struct so that one copy covers
-  them all. The grouping is the more robust choice, but it touches most of `session.cpp`, so it is a
-  separate step with its own review.
+- `Session::CarData` groups the per-car state that `solo` needs, so it copies that state as one value.
+  The engine car records, collision buffers, and published `CarState`s stay in separate contiguous
+  vectors for their existing APIs.
 - An invariant test: after any append or replace, every per-car member has the same size.
 
 ### 2. Race flow: add a record
@@ -231,8 +230,8 @@ Each piece is checked by a loopback test in `tests/test_net_session.cpp`: an adm
 
 1. Engine admission, `Seat`, and the joiner's `Load` and `Go`, with loopback tests. The change is
    inert until a room sets `open_race`.
-2. Simulation: the append and replace functions, with the invariant test and the `solo` mirroring
-   question settled.
+2. Simulation: the append and replace functions, with the invariant test for the grouped and
+   contiguous per-car data.
 3. Race flow: append and replace.
 4. Race world: visuals, motions, drivers, map entries, and the sound check.
 5. Net: seats, `NetField` add and replace, and the clock base.
@@ -245,9 +244,6 @@ Each step ends with the full suite passing, so a partial state never reaches a m
 
 ## Open questions
 
-- **Grouping the per-car state.** Grouping `session.cpp`'s per-car members into one struct removes the
-  mirroring in `solo`, but it changes most of the file. Do it as part of step 2, or keep the hand-written
-  copies and add a test that fails when a member is missed?
 - **What a swapped car keeps.** The proposal: position, heading, and velocity carry over; fuel follows
   the room's fuel option; tire wear and the other condition values come from the new car's garage
   record. The alternative is to keep the old car's wear. The first is simpler and matches what a

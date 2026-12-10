@@ -26,7 +26,7 @@ public:
     // Each frame: the race's messages taken, the old ones gone.
     void frame(net::NetRace& net, double dt);
     // Over the race display. `places`: each car's place (1 the leader), `laps` done.
-    void draw_race(Ui& ui, const net::NetRace& net, const std::vector<Label>& labels, const std::vector<int>& places);
+    void draw_race(Ui& ui, const net::NetRace& net, const std::vector<Label>& labels, const std::vector<int>& places, bool minimal_hud = false);
     // Before the start: the players the race waits for.
     void draw_waiting(Ui& ui, const net::NetRace& net);
     // The pause window. `host`: leaving ends the race for everyone once nobody races.

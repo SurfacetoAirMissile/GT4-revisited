@@ -934,6 +934,16 @@ void RaceWorld::stand_car(size_t car, float x, float z, float heading) {
     session_->place_standing(car, F(x), F(-z), F(y), F(heading));
 }
 
+bool RaceWorld::stand_car_at(size_t car, float x, float y, float z, float heading) {
+    race::ByteWriter b;
+    b.s32v(s32(car)), b.f(x), b.f(z), b.f(heading);
+    const LogScope log(*this, race::LogOp::StandCar, b);
+    if (!session_ || course_->road().gtrw || car >= car_visuals_.size()) return false;
+    using gt3r::ee::F;
+    session_->reposition_standing(car, F(x), F(-z), F(y), F(heading));
+    return true;
+}
+
 void RaceWorld::set_equipment(size_t car, const sim::Equipment& eq) {
     race::ByteWriter b;
     b.s32v(s32(car)), b.bytes(eq.bytes), b.u32v(u32(eq.grip_front)), b.u32v(u32(u64(eq.grip_front) >> 32)), b.u32v(u32(eq.grip_rear)),

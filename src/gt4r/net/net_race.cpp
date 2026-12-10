@@ -237,6 +237,10 @@ void NetRace::set_progress(std::span<const double> distance, double lap) {
     if (field_) field_->set_progress(distance, lap);
 }
 
+void NetRace::mark_respawned() {
+    if (field_) field_->mark_respawned();
+}
+
 void NetRace::finished(s64 units, s64 best_units) {
     if (finish_sent_ || standing_.empty()) return;
     finish_sent_ = true;

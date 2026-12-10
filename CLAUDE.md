@@ -11,9 +11,14 @@
 - **Discs** (the user's own, never committed; `*.iso` is ignored): Gran Turismo 4 US at
   `F:\Games\GT4R\Gran Turismo 4 (NTSC).iso`. There is no Prologue disc.
 - **Build**: `cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build -j 12`
-  (on Windows, the Visual Studio generator: `cmake --build build --config RelWithDebInfo`).
-- **Test**: `GT4R_DISC="<gt4 iso>" build/gt4r_tests` (without the variable only the no-disc
-  tests run). Every change: the GT4 disc. A test name argument filters the run by substring.
+  (on Windows, use the Visual Studio x64 generator and choose the configuration explicitly, for
+  example `cmake --build build --config RelWithDebInfo --target gt4r` or
+  `cmake --build build --config Release --target gt4r`).
+- **Test**: prefer short, focused checks for the code changed. Set `GT4R_DISC="<gt4 iso>"` when
+  those checks need disc data, and pass a test-name substring to `build/gt4r_tests` to select them;
+  without the variable only no-disc tests can run. Do not routinely run the full disc-backed suite:
+  run it only when the user explicitly asks. For broad changes, select a sufficient set of focused
+  test-name filters instead.
 - **Run the app for a check** without touching the user's settings or making sound:
   `GT4R_DATA_DIR=<scratch dir> SDL_AUDIODRIVER=dummy build/gt4r <iso> --browse <path> --keys "down,cross,wait30" --shot-frame 90 --shot out.png`,
   then look at the picture. Never drive the app with OS-level keystrokes.

@@ -101,6 +101,27 @@ TEST(sim_disc_rolling_start) {
     for (const race::CarState& c : s.cars()) CHECK(c.speed > 15.0f);
 }
 
+TEST(sim_reposition_standing_rebases_course) {
+    Disc* disc = full_disc();
+    if (!disc) SKIP("needs the Gran Turismo 4 disc (GT4R_DISC)");
+    db::SpecDb sdb = open_db(*disc);
+    const sim::Program program = sim::Program::load(*disc);
+    const std::shared_ptr<const course::Runway> road = open_road(*disc, "tsukuba");
+    CHECK(road != nullptr && road->grid.size() > 1);
+    if (!road || road->grid.size() <= 1) return;
+    std::vector<sim::Entry> entries(1);
+    CHECK(sim::stock_car(sdb, program, "nsx_r_02", entries[0].equipment));
+    sim::Session session(sdb, program, road, entries);
+    const course::Runway::Place& place = road->grid.back();
+    session.reposition_standing(0, gt3r::ee::F(place.pos.x), gt3r::ee::F(-place.pos.z), gt3r::ee::F(place.pos.y), gt3r::ee::F(place.heading));
+    const race::CarState& car = session.cars()[0];
+    CHECK(std::fabs(car.speed) < 0.01f);
+    CHECK(std::hypot(car.position.x - place.pos.x, car.position.z - place.pos.z) < 2.0f);
+    sim::GroundHit hit;
+    CHECK(session.ground().at_place(car.position, hit));
+    CHECK(std::fabs(hit.point.y - car.position.y) < 1.0f);
+}
+
 namespace {
 
 // Grand Canyon's standing start: the Ford Ka on the second place, the Volkswagen Beetle on pole, the Ka without aids.

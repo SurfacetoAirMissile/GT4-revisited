@@ -110,6 +110,7 @@
 #include <fstream>
 #include <iterator>
 #include <array>
+#include <limits>
 #include <optional>
 #include <map>
 #include <type_traits>
@@ -1617,7 +1618,7 @@ public:
             const bool behind = flow_.car(i).counter == 0 && cars[i].course_v > world_->lap_length() * 0.5f; // (short of the line on the grid)
             along[i] = double(flow_.car(i).counter) * world_->lap_length() + cars[i].course_v - (behind ? world_->lap_length() : 0.0f);
         }
-        net_->set_progress(along, world_->lap_length());
+        net_->set_progress(along, flow_.setup().free_roam ? 0.0 : world_->lap_length());
         if (const net::NetField* f = net_->field())
             for (size_t i = 1; i < f->size(); ++i) world_->set_car_alpha(i, f->ghost(i) ? 0.5f : 1.0f);
         // What our car's pit stop did outside its state, by the race's clock (before the step: its start's; after it: its end's).
@@ -3687,6 +3688,17 @@ public:
         LOG_INFO("Drive: the driving mode at %.1f s: %s", double(flow_.time_ms()) / 1000, bspec ? "B-spec" : "A-spec");
     }
     RaceWorld& world() { return *world_; }
+    bool relocate_player(float x, float y, float z, float heading) {
+        if (!setup_.online || !setup_.online->rules.free_roam || !world_->stand_car_at(0, x, y, z, heading)) return false;
+        flow_.rebase(0, world_->cars()[0].course_v);
+        if (net_) net_->mark_respawned();
+        camera_.reset(world_->cars()[0]);
+        replay_camera_.reset();
+        keep_previous();
+        view_cut_ = true;
+        wrong_prev_ = world_->cars()[0].course_v, wrong_way_ = false;
+        return true;
+    }
     std::array<sim::ai::PitStops::StopRecord, 4> pit_record(size_t car) const { return world_->pit_record(car); }
     int pit_stops(size_t car) const { return world_->pit_stops(car); }
     std::optional<std::array<u8, 0x40>> bspec_record() const { return world_->bspec_record(0); }
@@ -4521,6 +4533,12 @@ public:
         update_recent_race(app);
         app.publishers().clear_sale_car();
         const MenuInput& m = app.menu();
+        const auto& input_manager = app.input();
+        const bool reset_down = input_manager.race_pad(0).extra_down(input::kFreeRoamResetControl) || input_manager.pad(0).extra_down(input::kFreeRoamResetControl);
+        const bool teleport_down = input_manager.race_pad(0).extra_down(input::kFreeRoamTeleportControl) || input_manager.pad(0).extra_down(input::kFreeRoamTeleportControl);
+        const bool reset_pressed = reset_down && !free_roam_controls_down_[0];
+        const bool teleport_pressed = teleport_down && !free_roam_controls_down_[1];
+        free_roam_controls_down_ = {reset_down, teleport_down};
         if (editor_) return update_camera_editor(app, dt);
         if (race_) {
             const auto word = [&](const char* key, const char* otherwise) { return gt3r::to_lower(app.config().get("cameras", key).value_or(otherwise)); };
@@ -4661,12 +4679,37 @@ public:
             return;
         }
         if (paused_) {
+            teleport_picker_open_ = false;
             read_controls(app, false); // (what is held as the pause ends is not pressed anew)
             if (online_) player_input_ = {}, run_steps(app, dt); // (an online race waits for nobody)
             return update_pause(app, m, dt);
         }
         if (setup_.save_replay > 1 && race_->run_steps() >= size_t(setup_.save_replay)) setup_.save_replay = 0, save_replay(app);
         const bool pit_menu = update_pit_menu(app, m, dt);
+        const bool free_roam_controls = online_ && setup_.online && setup_.online->rules.free_roam && !race_->watched() && !race_->viewing();
+        const bool picker_was_open = teleport_picker_open_;
+        bool free_roam_relocated = false;
+        if (!free_roam_controls || pit_menu) teleport_picker_open_ = false;
+        if (free_roam_controls && !pit_menu) {
+            if (teleport_picker_open_) {
+                if (m.pressed(PadButton::Triangle) || m.pressed(PadButton::Circle) || m.pressed(PadButton::Start)) {
+                    teleport_picker_open_ = false;
+                } else if (m.vertical() && !teleport_targets_.empty()) {
+                    const int count = int(teleport_targets_.size());
+                    teleport_selected_ = size_t((int(teleport_selected_) + count + m.vertical()) % count);
+                } else if (m.pressed(PadButton::Cross)) {
+                    confirm_teleport_target();
+                    teleport_picker_open_ = false;
+                }
+            } else if (reset_pressed) {
+                if (reset_free_roam_car()) {
+                    free_roam_relocated = true;
+                    race_->post_notice("Reset to the road");
+                } else race_->post_notice("No clear road point found nearby");
+            } else if (teleport_pressed) {
+                open_teleport_picker();
+            }
+        }
         if (race_->watched() && pit_menu) {
             if (monitor_) monitor_->advance(float(dt)), fill_monitor();
         } else if (race_->watched() && photo_pause_here() && m.pressed(PadButton::Select)) {
@@ -4696,7 +4739,8 @@ public:
             if (monitor_) monitor_->advance(float(dt)), fill_monitor();
         }
         // The player's controls: the views and the pause by the controller's own buttons, as they go down.
-        const auto [views, menu_buttons] = read_controls(app, pit_menu);
+        auto [views, menu_buttons] = read_controls(app, pit_menu);
+        if (picker_was_open || teleport_picker_open_ || free_roam_relocated) player_input_ = {}, views = 0, menu_buttons = 0;
         const bool mine = !race_->watched() && !race_->replaying();
         if (mine ? (views & input::RaceInput::kPlayView) != 0 && !race_->viewing() : !race_->watched() && !race_->viewing() && (m.pressed(PadButton::R1) || m.pressed(PadButton::Select))) {
             race_->next_view();
@@ -4898,7 +4942,13 @@ public:
                 hud_state_.show_map = d.map, hud_state_.show_time = d.time, hud_state_.show_lap = d.lap;
                 hud_state_.show_position = d.position, hud_state_.show_meter = d.meter, hud_state_.show_car_name = d.car_name;
                 // A free roam has no lap and no place to count (docs/freeroam/README.md, Stage 1, step 4); the other parts stay as the options set them.
-                if (setup_.online && setup_.online->rules.free_roam) hud_state_.show_lap = false, hud_state_.show_position = false;
+                const bool free_roam = setup_.online && setup_.online->rules.free_roam;
+                if (free_roam) hud_state_.show_lap = false, hud_state_.show_position = false;
+                if (free_roam && app.config().get("online", "minimal_hud").value_or("0") == "1") {
+                    hud_state_.show_map = true, hud_state_.show_time = false, hud_state_.show_lap = false;
+                    hud_state_.show_position = false, hud_state_.show_meter = true, hud_state_.show_car_name = false;
+                    hud_state_.help = false;
+                }
                 hud_state_.replay_display = race_->viewing() && race_->view().style() == race::ReplayStyle::Display;
                 hud_state_.replay_paused = replay_paused_;
                 hud_state_.touch_controls = app.touch_control_bounds(); // (the meters clear of them)
@@ -5033,10 +5083,12 @@ public:
             else if (setup_.hud) {
                 std::vector<int> places;
                 for (size_t i = 0; i < race_->world().car_count(); ++i) places.push_back(race_->flow().place(i));
-                online_ui_.draw_race(ui, *online_, race_->labels(), places);
+                const bool minimal_hud = setup_.online && setup_.online->rules.free_roam && app.config().get("online", "minimal_hud").value_or("0") == "1";
+                online_ui_.draw_race(ui, *online_, race_->labels(), places, minimal_hud);
                 online_ui_.draw_waiting(ui, *online_);
             }
         }
+        draw_teleport_picker(ui);
         if (paused_) {
             if (online_) {
                 online_ui_.draw_pause(ui, gt3r::net::online().is_host(), pause_leaving_);
@@ -5960,6 +6012,217 @@ private:
         const bool host = gt3r::net::online().is_host();
         if (online_->lost() || !host || online_->all_done()) return m.pressed(PadButton::Cross);
         return m.pressed(PadButton::Square);
+    }
+
+    struct RoadDestination {
+        sim::Vec3 point;
+        float heading = 0;
+        int material = 0;
+    };
+    struct TeleportTarget {
+        size_t car = 0;
+        std::string player;
+    };
+
+    std::optional<RoadDestination> nearest_road_point(const sim::Session& session, const sim::Vec3& near, float hint_v) const {
+        const sim::RoadGround& ground = session.ground();
+        const course::Runway& road = ground.road();
+        if (road.length <= 0 || road.checkpoints.size() < 2) return std::nullopt;
+
+        // Grid positions identify the course's road surface even when the player's car is well off it.
+        int material = -1;
+        float nearest_grid = std::numeric_limits<float>::max();
+        for (const course::Runway::Place& place : road.grid) {
+            sim::GroundHit hit;
+            if (!ground.at_place(place.pos, hit)) continue;
+            const float dx = place.pos.x - near.x, dz = place.pos.z - near.z;
+            const float distance = dx * dx + dz * dz;
+            if (distance < nearest_grid) nearest_grid = distance, material = hit.material;
+        }
+        if (material < 0) {
+            sim::GroundHit hit;
+            if (ground.at_place(near, hit)) material = hit.material;
+        }
+        if (material < 0) {
+            float distance = std::numeric_limits<float>::max();
+            for (const course::Runway::Checkpoint& checkpoint : road.checkpoints) {
+                sim::GroundHit hit;
+                if (!ground.at_place(checkpoint.middle, hit)) continue;
+                const float dx = checkpoint.middle.x - near.x, dz = checkpoint.middle.z - near.z;
+                const float candidate = dx * dx + dz * dz;
+                if (candidate < distance) distance = candidate, material = hit.material;
+            }
+        }
+        if (material < 0) return std::nullopt;
+
+        auto wrap = [&](float v) {
+            v = std::fmod(v, road.length);
+            return v < 0 ? v + road.length : v;
+        };
+        std::vector<float> distances;
+        auto add_distance = [&](float v) {
+            v = wrap(v);
+            if (std::none_of(distances.begin(), distances.end(), [&](float old) { return std::fabs(old - v) < 0.5f; })) distances.push_back(v);
+        };
+        if (std::isfinite(hint_v)) add_distance(hint_v);
+
+        // If the car is off the checkpoint strip, search nearby gates by their actual world position rather than walking the
+        // entire course at a fixed interval.
+        std::vector<std::pair<float, size_t>> nearest;
+        nearest.reserve(road.checkpoints.size());
+        for (size_t i = 0; i < road.checkpoints.size(); ++i) {
+            const course::Runway::Checkpoint& c = road.checkpoints[i];
+            const float dx = c.middle.x - near.x, dz = c.middle.z - near.z;
+            nearest.emplace_back(dx * dx + dz * dz, i);
+        }
+        std::sort(nearest.begin(), nearest.end());
+        for (size_t n = 0; n < std::min<size_t>(nearest.size(), 12); ++n) {
+            const size_t i = nearest[n].second, j = (i + 1) % road.checkpoints.size();
+            const float from = road.checkpoints[i].v;
+            float to = road.checkpoints[j].v;
+            if (to < from) to += road.length;
+            add_distance(from);
+            add_distance((from + to) * 0.5f);
+        }
+
+        std::optional<RoadDestination> best;
+        float best_distance = std::numeric_limits<float>::max();
+        for (const float v : distances) {
+            sim::Vec3 middle, direction;
+            ground.middle_at(v, middle, direction);
+            if (!ground.road_middle(v, material, near, middle)) continue;
+            sim::GroundHit hit;
+            if (!ground.at_place(middle, hit)) continue;
+            middle = hit.point;
+            const float dx = middle.x - near.x, dy = middle.y - near.y, dz = middle.z - near.z;
+            const float distance = dx * dx + dy * dy + dz * dz;
+            if (distance >= best_distance) continue;
+            best_distance = distance;
+            best = RoadDestination{middle, std::atan2(direction.x, direction.z), hit.material};
+        }
+        return best;
+    }
+
+    float car_clearance(size_t car) const {
+        const auto [length, width] = race_->world().car_size(car);
+        return 0.5f * std::hypot(length, width);
+    }
+
+    bool free_roam_place_clear(const sim::Session& session, const sim::Vec3& point) const {
+        const float own_radius = car_clearance(0);
+        sim::RoadGround::WallHit wall;
+        if (session.ground().nearest_wall(point, own_radius + 1.0f, wall) && wall.distance < own_radius + 0.5f) return false;
+        const std::span<const race::CarState> cars = race_->shown();
+        for (size_t i = 1; i < cars.size(); ++i) {
+            const float dx = cars[i].position.x - point.x, dz = cars[i].position.z - point.z;
+            const float clearance = own_radius + car_clearance(i) + 1.0f;
+            if (dx * dx + dz * dz < clearance * clearance) return false;
+        }
+        return true;
+    }
+
+    bool reset_free_roam_car() {
+        if (!race_ || !setup_.online || !setup_.online->rules.free_roam) return false;
+        sim::Session* session = race_->world().session();
+        const std::span<const race::CarState> cars = race_->shown();
+        if (!session || cars.empty()) return false;
+        const race::CarState& car = cars[0];
+        const std::optional<RoadDestination> destination = nearest_road_point(*session, car.position, car.course_v);
+        return destination && free_roam_place_clear(*session, destination->point) &&
+               race_->relocate_player(destination->point.x, destination->point.y, destination->point.z, destination->heading);
+    }
+
+    void open_teleport_picker() {
+        teleport_targets_.clear();
+        if (!online_) return;
+        for (const net::NetRace::Standing& player : online_->standings())
+            if (!player.ours && !player.retired && player.has_state) teleport_targets_.push_back({player.car, player.player});
+        if (teleport_targets_.empty()) {
+            race_->post_notice("No other player's car is available yet");
+            return;
+        }
+        teleport_selected_ = 0;
+        teleport_picker_open_ = true;
+    }
+
+    bool teleport_to(size_t target) {
+        if (!race_ || !online_ || !setup_.online || !setup_.online->rules.free_roam || target == 0) return false;
+        const std::span<const race::CarState> cars = race_->shown();
+        sim::Session* session = race_->world().session();
+        if (!session || target >= cars.size()) return false;
+        const race::CarState& other = cars[target];
+        const auto [own_length, own_width] = race_->world().car_size(0);
+        const auto [other_length, other_width] = race_->world().car_size(target);
+        const float spacing = std::max(8.0f, (own_length + other_length) * 1.25f);
+        const float heading = std::atan2(other.forward.x, other.forward.z);
+
+        auto try_point = [&](const sim::Vec3& near, float hint_v) {
+            const std::optional<RoadDestination> candidate = nearest_road_point(*session, near, hint_v);
+            if (!candidate || !free_roam_place_clear(*session, candidate->point)) return false;
+            const float dx = candidate->point.x - other.position.x, dz = candidate->point.z - other.position.z;
+            const float minimum = car_clearance(0) + car_clearance(target) + 1.0f;
+            if (dx * dx + dz * dz < minimum * minimum) return false;
+            return race_->relocate_player(candidate->point.x, candidate->point.y, candidate->point.z, heading);
+        };
+
+        // Prefer a point on the road behind the target; if the road is too narrow or another car occupies it, try a clear side.
+        for (int step = 0; step < 3; ++step) {
+            const float offset = spacing + 4.0f * float(step);
+            const sim::Vec3 near{other.position.x - other.forward.x * offset, other.position.y,
+                                 other.position.z - other.forward.z * offset};
+            if (try_point(near, other.course_v - offset)) {
+                race_->post_notice("Teleported behind " + teleport_target_name(target));
+                return true;
+            }
+        }
+        const float side = (own_width + other_width) * 0.5f + 1.5f;
+        for (const float direction : {-1.0f, 1.0f}) {
+            const sim::Vec3 near{other.position.x + other.right.x * side * direction, other.position.y,
+                                 other.position.z + other.right.z * side * direction};
+            if (try_point(near, other.course_v)) {
+                race_->post_notice("Teleported beside " + teleport_target_name(target));
+                return true;
+            }
+        }
+        race_->post_notice("No clear road position near that player");
+        return false;
+    }
+
+    std::string teleport_target_name(size_t car) const {
+        for (const TeleportTarget& target : teleport_targets_)
+            if (target.car == car) return target.player;
+        if (online_)
+            for (const net::NetRace::Standing& player : online_->standings())
+                if (player.car == car) return player.player;
+        return "that player";
+    }
+
+    void confirm_teleport_target() {
+        if (!online_ || teleport_selected_ >= teleport_targets_.size()) return;
+        const TeleportTarget target = teleport_targets_[teleport_selected_];
+        const auto now = online_->standings();
+        const auto found = std::find_if(now.begin(), now.end(), [&](const net::NetRace::Standing& player) {
+            return player.car == target.car && !player.ours && !player.retired && player.has_state;
+        });
+        if (found == now.end()) {
+            race_->post_notice("That player's car is no longer available");
+            return;
+        }
+        teleport_to(target.car);
+    }
+
+    void draw_teleport_picker(Ui& ui) const {
+        if (!teleport_picker_open_) return;
+        const float width = 300, row = 17, height = 50 + row * float(teleport_targets_.size());
+        const float x = (ui.width() - width) * 0.5f, y = (Ui::kHeight - height) * 0.5f;
+        ui.fill_round(x, y, width, height, 6, Color{12, 14, 20, 230});
+        ui.frame_round(x, y, width, height, 6, 1, colors::kOutline);
+        ui.text_center(y + 8, "TELEPORT TO PLAYER", colors::kAccent);
+        for (size_t i = 0; i < teleport_targets_.size(); ++i) {
+            const Color tint = i == teleport_selected_ ? colors::kAccent : colors::kText;
+            ui.text(x + 16, y + 26 + row * float(i), Ui::elide(teleport_targets_[i].player, width - 32), tint);
+        }
+        ui.text_center(y + height - 14, "{Up/Down}: choose   {Cross}: teleport   {Triangle}: cancel", colors::kDim);
     }
 
     void update_pause(App& app, const MenuInput& m, double dt) {
@@ -7431,12 +7694,18 @@ private:
     // A plain read-out until the game's own race display is drawn.
     void draw_overlay(Ui& ui) {
         const race::CarState& s = race_->player();
+        const bool free_roam = setup_.online && setup_.online->rules.free_roam;
+        const bool minimal_hud = free_roam && app_.config().get("online", "minimal_hud").value_or("0") == "1";
         char line[160];
-        std::snprintf(line, sizeof line, "%3.0f km/h   gear %s   %4.0f rpm   lap %d", std::fabs(s.speed) * 3.6f,
-                      s.gear < 0 ? "R" : s.gear == 0 ? "N" : std::to_string(s.gear).c_str(), s.engine_rpm, s.lap + 1);
+        if (free_roam)
+            std::snprintf(line, sizeof line, "%3.0f km/h   gear %s   %4.0f rpm", std::fabs(s.speed) * 3.6f,
+                          s.gear < 0 ? "R" : s.gear == 0 ? "N" : std::to_string(s.gear).c_str(), s.engine_rpm);
+        else
+            std::snprintf(line, sizeof line, "%3.0f km/h   gear %s   %4.0f rpm   lap %d", std::fabs(s.speed) * 3.6f,
+                          s.gear < 0 ? "R" : s.gear == 0 ? "N" : std::to_string(s.gear).c_str(), s.engine_rpm, s.lap + 1);
         ui.fill(0, Ui::kHeight - 16, ui.width(), 16, Color{10, 11, 14, 150});
         ui.text(8, Ui::kHeight - 13, line, colors::kText);
-        ui.text_right(ui.width() - 8, Ui::kHeight - 13, race_->car_name(0), colors::kDim);
+        if (!minimal_hud) ui.text_right(ui.width() - 8, Ui::kHeight - 13, race_->car_name(0), colors::kDim);
     }
 
     Setup setup_;
@@ -7448,6 +7717,10 @@ private:
     OnlineRaceUi online_ui_;
     bool online_left_ = false, pause_leaving_ = false; // an online race left before its end; the pause window asks
     std::unique_ptr<net::NetRace> online_; // an online race between its machines (null: a race of this one)
+    std::array<bool, 2> free_roam_controls_down_{};
+    bool teleport_picker_open_ = false;
+    std::vector<TeleportTarget> teleport_targets_;
+    size_t teleport_selected_ = 0;
     std::unique_ptr<RaceHud> hud_;
     std::unique_ptr<PrologueHud> prologue_hud_; // (Prologue's display, when the disc's is not Gran Turismo 4's)
     HudState hud_state_;

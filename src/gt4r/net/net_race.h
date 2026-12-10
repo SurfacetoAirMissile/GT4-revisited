@@ -53,6 +53,8 @@ public:
     static s64 race_clock(int hold_left, s64 clock) { return hold_left > 1 ? -s64(hold_left - 1) * kClockPerStep : clock; }
     // Each car's distance from the start (crossings x the lap + its place in it), after a step.
     void set_progress(std::span<const double> distance, double lap);
+    // The local car was deliberately relocated: mark its next states as a respawn for plausibility checks.
+    void mark_respawned();
     // What changed our car outside its state in the step that ends at `clock` (a pit stop: net/car_service.h; each step's hold
     // counter too), given before after_step: sent with our car-info block when there is something new.
     void service(const ServiceEvent& e) { service_.add(e); }

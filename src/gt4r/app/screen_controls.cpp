@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <utility>
 
 namespace gt4r {
 
@@ -414,6 +415,12 @@ private:
                                      button("Nitrous", PadButton::Down), button("Ghost", PadButton::Up), button("Pause", PadButton::Start)})
                 out.push_back(b);
         }
+        for (const auto& [label, control] : {std::pair<const char*, size_t>{"Free roam: reset car", input::kFreeRoamResetControl},
+                                             {"Free roam: choose teleport target", input::kFreeRoamTeleportControl}}) {
+            Binding extra;
+            extra.label = label, extra.target = gt3r::extra_control(control);
+            out.push_back(std::move(extra));
+        }
         return out;
     }
 
@@ -431,7 +438,7 @@ private:
         }
         const gt3r::Profile& p = b.menu ? in.profile(player_) : in.race_profile(player_);
         // (under "original" the menu bindings, each on the race control it does: input::original_race_copy)
-        const bool original = !b.menu && in.race_uses_menu_pad(player_) && !in.wheel_steering(player_);
+        const bool original = !b.menu && b.target.kind != PadTarget::Kind::Extra && in.race_uses_menu_pad(player_) && !in.wheel_steering(player_);
         for (const gt3r::Binding& x : p.bindings)
             for (const gt3r::Binding& r : original ? input::original_race_copy(x) : std::vector<gt3r::Binding>{x})
                 if (r.target == b.target) out += (out.empty() ? "" : ", ") + in.describe(player_, r.source);

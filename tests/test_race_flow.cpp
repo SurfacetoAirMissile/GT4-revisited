@@ -157,6 +157,28 @@ TEST(race_flow_free_roam) {
     CHECK(ended.player_finished() && ended.setup().laps == 3);
 }
 
+TEST(race_flow_rebase_after_relocation) {
+    Field f({0.0f}, 0);
+    f.cars[0].course_v = 990;
+    race::FlowSetup setup;
+    setup.start = race::StartType::None, setup.laps = 0, setup.lap_length = kLap, setup.free_roam = true;
+    race::RaceFlow flow(setup, f.cars);
+    const int crossings = flow.car(0).counter, laps = flow.car(0).laps_done;
+    // A teleport across the finish line is a pose change, not a lap.
+    f.cars[0].course_v = 10;
+    flow.rebase(0, f.cars[0].course_v);
+    const race::RaceFlow::Events events = flow.step(f.cars);
+    CHECK(!events.lap_done(0) && flow.car(0).counter == crossings && flow.car(0).laps_done == laps);
+    f.cars[0].course_v = 10;
+    flow.step(f.cars);
+    f.cars[0].course_v = 990; // A reverse crossing leaves a pending crossing to undo.
+    flow.step(f.cars);
+    CHECK(flow.car(0).back == 1);
+    f.cars[0].course_v = 500;
+    flow.rebase(0, f.cars[0].course_v);
+    CHECK(flow.car(0).back == 0);
+}
+
 TEST(race_flow_mission_line_moments) {
     // A mission with other cars keeps no lap times, but each lap's crossing of the line is still timed (its gaps' moments).
     Field f({4.0f, 5.0f}, 2);

@@ -149,6 +149,9 @@ public:
     RaceFlow() = default;
     RaceFlow(const FlowSetup& setup, std::span<const CarState> cars) { begin(setup, cars); }
     void begin(const FlowSetup& setup, std::span<const CarState> cars);
+    // A car was deliberately put somewhere else (a free-roam reset or teleport): make its next step start
+    // from that course distance without counting the move as a line crossing or carrying a reverse crossing forward.
+    void rebase(size_t car, float course_v);
 
     // Before a step: true while the start's hold runs (the cars are held, the clock stands).
     bool holding() const { return hold_ > 1; }

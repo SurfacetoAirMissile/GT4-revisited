@@ -764,6 +764,10 @@ private:
                 a->save_config();
             });
         }
+        rows_.choice("Free-roam minimal HUD", {"Off", "On"}, app.config().get("online", "minimal_hud").value_or("0") == "1", [a](size_t i) {
+            a->config().set("online", "minimal_hud", i ? "1" : "0");
+            a->save_config();
+        });
         updates_rows(app);
         rows_.heading("This app");
         rows_.choice("Starts in", {"The game", "The home screen"}, app.config().get("game", "start").value_or("game") == "hub", [a](size_t i) {

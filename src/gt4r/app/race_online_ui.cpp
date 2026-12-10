@@ -32,7 +32,7 @@ void OnlineRaceUi::frame(net::NetRace& net, double dt) {
     messages_.tick(dt);
 }
 
-void OnlineRaceUi::draw_race(Ui& ui, const net::NetRace& net, const std::vector<Label>& labels, const std::vector<int>& places) {
+void OnlineRaceUi::draw_race(Ui& ui, const net::NetRace& net, const std::vector<Label>& labels, const std::vector<int>& places, bool minimal_hud) {
     const std::vector<net::NetRace::Standing> cars = net.standings();
     // The names, the far ones first.
     std::vector<Label> order = labels;
@@ -55,7 +55,8 @@ void OnlineRaceUi::draw_race(Ui& ui, const net::NetRace& net, const std::vector<
         const net::NetRace::Standing& c = cars[by_place[k]];
         const Color color = c.retired ? Color{150, 150, 150, 160} : c.ours ? Color{255, 214, 90, 235} : Color{255, 255, 255, 220};
         // (with the map's letter: the car's entry)
-        std::string line = std::to_string(k + 1) + "  " + Ui::elide(c.player, 92) + (by_place[k] < net.seats().size() ? std::string("  ") + char('A' + std::min<size_t>(net.seats()[by_place[k]], 25)) : std::string());
+        std::string line = (minimal_hud ? std::string() : std::to_string(k + 1) + "  ") + Ui::elide(c.player, 92) +
+                           (by_place[k] < net.seats().size() ? std::string("  ") + char('A' + std::min<size_t>(net.seats()[by_place[k]], 25)) : std::string());
         if (c.retired) line += "  out";
         else if (c.finished) line += "  finished";
         else if (const std::string why = c.ghost ? c.ghost_reason : ""; !why.empty() && why != "the start" && why != "finished") line += why.rfind("round trip", 0) == 0 ? "  (slow link)" : "  (" + why + ")";

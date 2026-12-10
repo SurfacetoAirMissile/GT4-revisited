@@ -84,6 +84,34 @@ TEST(net_race_remote_car_error) {
     }
 }
 
+TEST(net_race_respawn_marker) {
+    Disc* disc = gt4_disc();
+    if (!disc) SKIP("needs the Gran Turismo 4 disc (GT4R_DISC)");
+    World w(*disc, "tsukuba");
+    const std::vector<std::string> labels{"nsx_r_02", "r34_gtr_v2_nur_02"};
+    Race r(w, labels, Link{0, 0, 0});
+    gt4r::net::NetField& field = *r.machines[0]->field;
+    field.state({}, 0, 0);
+    field.mark_respawned();
+    CHECK(field.state({}, net::kClockPerStep, 0).respawned);
+    for (int i = 1; i < 30; ++i) CHECK(field.state({}, s64(i + 1) * net::kClockPerStep, 0).respawned);
+    CHECK(!field.state({}, 31 * net::kClockPerStep, 0).respawned);
+
+    gt3r::net::CarSnapshot before;
+    before.tick = 1;
+    gt3r::race::Plausibility check;
+    CHECK(!check.on_state(before, false));
+    gt3r::net::CarSnapshot after = before;
+    after.tick = 2, after.race_time = 1.0f / 60.0f, after.state.position.x = 100.0f, after.respawned = true;
+    CHECK(!check.on_state(after, false)); // An intentional relocation is not reported as an unexplained jump.
+
+    gt3r::race::Plausibility unmarked;
+    CHECK(!unmarked.on_state(before, false));
+    after.respawned = false;
+    const auto flag = unmarked.on_state(after, false);
+    CHECK(flag && flag->kind == gt3r::net::FlagKind::Teleport);
+}
+
 // A car driven into the one ahead: both machines feel the hit (each solves it for its own car), the cars do not pass through
 // each other, and the impulse the other machine sent is not applied where ours saw it too.
 TEST(net_race_contact) {

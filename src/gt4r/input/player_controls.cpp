@@ -48,6 +48,16 @@ void register_extra_controls() {
     gt3r::clear_extra_controls();
     gt3r::name_extra_control(kNitrousControl, "Nitrous");
     gt3r::add_extra_control_default(kNitrousControl, "wheel", true, "joy.button6");
+    gt3r::name_extra_control(kFreeRoamResetControl, "Free roam: reset car");
+    gt3r::name_extra_control(kFreeRoamTeleportControl, "Free roam: choose teleport target");
+    // The F-keys do not overlap the built-in keyboard race layout. On pads, L3 and Select are otherwise unused in the modern
+    // race layout; on a wheel, these later buttons are not assigned by the built-in layout.
+    gt3r::add_extra_control_default(kFreeRoamResetControl, "keyboard", true, "key.F6");
+    gt3r::add_extra_control_default(kFreeRoamTeleportControl, "keyboard", true, "key.F7");
+    gt3r::add_extra_control_default(kFreeRoamResetControl, "pad", true, "pad.leftstick");
+    gt3r::add_extra_control_default(kFreeRoamTeleportControl, "pad", true, "pad.back");
+    gt3r::add_extra_control_default(kFreeRoamResetControl, "wheel", true, "joy.button10");
+    gt3r::add_extra_control_default(kFreeRoamTeleportControl, "wheel", true, "joy.button11");
 }
 
 bool nitrous_held(const gt3r::InputManager& input, int player) {

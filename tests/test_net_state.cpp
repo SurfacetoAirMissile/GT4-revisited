@@ -42,12 +42,14 @@ Trip trip(World& w, const sim::Entry& e) {
         t.frames = t.frames && net::pad_record(hist[0]).bytes == rec.bytes;
     }
     net::CarSnapshot s = net::make_snapshot(*a, 0, net::car_entry(*a, 0, e.asm_on, e.tcs_on), 240, 240 * net::kClockPerStep, 0, hist, 3), r;
+    s.respawned = true;
     gt3r::net::Writer out;
     gt3r::net::write_snapshot(out, s);
     t.bytes = out.data.size();
     gt3r::net::Reader in(out.data);
     if (!gt3r::net::read_snapshot(in, r) || !in.at_end()) t.exact = false;
     for (int h = 0; h < 3; ++h) t.frames = t.frames && r.inputs[h] == hist[h];
+    t.frames = t.frames && r.respawned == s.respawned;
     net::put_motion(*b, 0, r.motion);
     const auto &ca = a->record(0), &cb = b->record(0);
     auto same = [&](F x, F y) { t.exact = t.exact && x.bits == y.bits; };

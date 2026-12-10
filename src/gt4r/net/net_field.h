@@ -37,6 +37,9 @@ public:
     // Our car's state after a step: `input` the driver's of this step, `laps` done. Its frames go with the next two states too.
     CarSnapshot state(const race::CarInput& input, s64 clock, int laps);
     void receive(size_t car, CarSnapshot s, s64 clock);
+    // The local car was deliberately put somewhere. Keep the respawn marker on outgoing states even for a small move that
+    // would not cross the automatic displacement threshold.
+    void mark_respawned() { if (respawn_ < 30) respawn_ = 30; }
 
     // A car's service events from its owner (net/car_service.h): applied to its prediction where they came.
     void add_service(size_t car, const std::vector<ServiceEvent>& events, s64 clock);
