@@ -149,6 +149,53 @@ void Lobby::change(const std::function<void(Member&)>& f) {
     publish();
 }
 
+std::optional<RaceCar> Lobby::race_car(u8 id, const std::string& course, std::string* why) {
+    auto fail = [&](const std::string& text) -> std::optional<RaceCar> {
+        if (why) *why = text;
+        return std::nullopt;
+    };
+    refresh();
+    const auto member = members_.find(id);
+    if (member == members_.end() || !member->second.choice) return fail("the player's car record is missing");
+    const CarChoice& choice = *member->second.choice;
+    if (!choice.package.empty() && wants_package && wants_package(choice))
+        return fail("mod car packages cannot be transferred during a race");
+    if (check_car)
+        if (const std::string problem = check_car(choice, host_member().limits); !problem.empty()) return fail(problem);
+
+    RaceCar car;
+    car.id = id;
+    for (size_t i = 0; i < session_.players().size(); ++i)
+        if (session_.players()[i].id == id) {
+            car.player = name(int(i));
+            break;
+        }
+    car.label = choice.label;
+    car.paint = choice.paint;
+    if (choice.garage) car.condition = choice.condition;
+    if (build_car) {
+        car.equipment = build_car(choice, course);
+        if (!car.equipment) return fail("the car could not be built for this course");
+    } else if (choice.garage) {
+        car.equipment = choice.equipment;
+    }
+    car.automatic = choice.automatic;
+    car.asm_on = choice.asm_on;
+    car.tcs_on = choice.tcs_on;
+    car.wheel_aid = choice.wheel_aid;
+    car.driver = choice.driver;
+    car.digest = choice.digest;
+    if (why) why->clear();
+    return car;
+}
+
+void Lobby::change_running_car(const CarChoice& choice) {
+    if (!active() || !racing_) return;
+    mine_.choice = choice;
+    if (describe_car) describe_car(*mine_.choice);
+    publish();
+}
+
 // The mod cars of others this disc lacks: their packages asked of their owners, once each.
 void Lobby::fetch_packages() {
     if (!wants_package || !on_package) return;
@@ -186,6 +233,7 @@ void Lobby::poll() {
     if (wanted_ && !loading_ && session_.in_lobby() && waiting_for().empty()) {
         gt3r::net::Settings s = session_.settings();
         s.course = *wanted_, s.laps = mine_.rules.laps, s.tire_wear = mine_.rules.tire_wear, s.ghost_ping_ms = u16(mine_.rules.ghost_ping_ms);
+        s.open_race = mine_.rules.free_roam;
         session_.set_settings(s);
         session_.load();
         loading_ = true;
@@ -237,23 +285,17 @@ void Lobby::on_event(const gt3r::net::Event& e) {
         race.round = round();
         if (e.laps > 0) race.rules.laps = e.laps;
         for (u8 id : e.grid) {
-            const auto it = members_.find(id);
-            if (it == members_.end() || !it->second.choice) {
-                LOG_WARN("Online: player %u has no car", unsigned(id));
-                continue;
+            std::string problem;
+            std::optional<RaceCar> car = race_car(id, race.course, &problem);
+            if (!car) {
+                const gt3r::net::Player* player = session_.player(id);
+                error_ = "Could not add " + (player ? player->name : std::string("a player")) + " to the race: " + problem;
+                closed_ = true;
+                session_.close();
+                return;
             }
-            const CarChoice& c = *it->second.choice;
-            RaceCar car;
-            car.id = id;
-            for (int i = 0; i < count(); ++i)
-                if (id_of(i) == id) car.player = name(i);
-            car.label = c.label, car.paint = c.paint;
-            if (c.garage) car.condition = c.condition, car.equipment = c.equipment;
-            if (build_car) car.equipment = build_car(c, race.course);
-            car.automatic = c.automatic, car.asm_on = c.asm_on, car.tcs_on = c.tcs_on, car.wheel_aid = c.wheel_aid, car.driver = c.driver;
-            car.digest = c.digest;
             if (int(id) == session_.my_id()) race.ours = int(race.cars.size());
-            race.cars.push_back(std::move(car));
+            race.cars.push_back(std::move(*car));
         }
         race_ = std::move(race);
         break;

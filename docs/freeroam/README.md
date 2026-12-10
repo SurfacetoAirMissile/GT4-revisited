@@ -17,9 +17,8 @@ at runtime like mods or disc images.
 
 The online race stack (`src/gt4r/net/`, `docs/specs/net.md`) already simulates each player's car
 locally at 60 Hz, streams `net::CarSnapshot` states, predicts remote cars with `Session::solo`,
-and resolves car-to-car collisions in phase 13. GT4-track free roam now adds its room rules,
-local reset and teleport controls, and an optional minimal HUD. Joining a running room and changing
-a car while it runs remain separate work.
+and resolves car-to-car collisions in phase 13. GT4-track free roam adds its room rules, local reset
+and teleport controls, an optional minimal HUD, join-in-progress, and live garage car swapping.
 
 ### Steps
 
@@ -30,16 +29,25 @@ a car while it runs remain separate work.
      the running order shown in the online standings; the minimal HUD hides rank numbers.
    - Tire wear, fuel use, and car-to-car collisions (ghosting) remain room options.
 
-2. **Join-in-progress — not implemented**
-   - Allow clients to join a session that is already running instead of requiring a synchronized
-     lobby start.
-   - Pick an unoccupied spawn from `Runway::grid` or `Runway::pit_stops` (or a clear offset on
-     the road) and send the current room roster and car specs over the reliable channel.
+2. **Join-in-progress — implemented**
+   - Free-roam rooms accept a validated client while racing. The joiner gets a private full-roster
+     load and the original room start moment; current players receive an appended seat event, so
+     their race does not reload.
+   - The joiner's clock is based on the room clock. It spawns at an unoccupied grid or pit-stop
+     point, then tries clear positions along the road. New seats are appended and retained as
+     retired seats when a player leaves; active rooms remain limited to six players and their
+     player IDs are not reused until the room returns to the lobby.
+   - Mid-race mod packages are unavailable. A car that cannot be built and validated on every
+     machine is refused before it gets a seat.
 
-3. **Live garage car swapping — not implemented**
-   - Let a player open their GT4 garage/save picker without disconnecting.
-   - Broadcast the new `WorldEntry` (car ID, parts, setup, color) to peers so they rebuild that
-     remote player's `CarVisual` and `Session::solo` in place while keeping the session alive.
+3. **Live garage car swapping — implemented**
+   - The online pause overlay opens the active GT4 save's garage picker without disconnecting; the
+     race and network clock continue while the picker is open.
+   - The selected car record is validated and broadcast. Every machine decodes its visual on a
+     worker, then replaces its simulation and visual at a step boundary.
+   - A replacement keeps only the old position and heading. Velocity, wheel and other running
+     state reset for the selected entry; odometer and other condition values come from that
+     garage record. The player's seat and room stay in place.
 
 4. **Free-roam controls & HUD — implemented**
    - Rebindable reset and teleport-target controls are active only in an online free-roam race.

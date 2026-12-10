@@ -218,6 +218,9 @@ public:
     // its decision 0x465078 each step and the pad's input after it): drive() leaves its input as the caller set it while its
     // kind is 0. Call before the first step for a car in `computer`. (Field::finish(car, mode, true) hands it to the driver.)
     void set_shadow(size_t car);
+    // Add or rebuild one car's planning record after the simulation's car list changed.
+    void append_car(Session& session, size_t car, bool shadow, const Program& program);
+    void replace_car(Session& session, size_t car, bool shadow, const Program& program);
     // The suggested gear's speed (0x469E58, each step after the decision, for every driven car): the driver's target speed
     // (D +0x28; mode 4 the lesser of it and D +0x24) when the car is at or above it, else none (D +0x40 = -1). The gear is
     // the gearbox's lowest whose up-shift rpm less 500 (2,000 in first) reaches that speed (0x36BF68, the session's).

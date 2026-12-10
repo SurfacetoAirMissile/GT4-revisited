@@ -249,7 +249,8 @@ private:
             net::Discovery::Answer a;
             a.port = l.session().port(), a.name = l.name(0);
             a.disc = net::online_disc(app_.disc()->info()).value_or(rv::OnlineDisc{}).id;
-            a.players = l.count(), a.limit = net::kMaxLobbyPlayers, a.open = l.session().in_lobby();
+            a.players = l.count(), a.limit = net::kMaxLobbyPlayers;
+            a.open = l.session().in_lobby() || (l.session().settings().open_race && l.count() < net::kMaxLobbyPlayers);
             discovery_.poll(a);
         }
         // The host's tire rule changed: our car onto tires it allows, when it has some.

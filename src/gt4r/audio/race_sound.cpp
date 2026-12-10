@@ -117,6 +117,16 @@ bool RaceSound::add_car(const std::string& label, const sim::Equipment* equipmen
 
 bool RaceSound::add_car(db::SpecDb& db, const std::string& label, const sim::Equipment* equipment) { return add_car(label, files_of(db, label, equipment)); }
 
+bool RaceSound::replace_car(size_t car, db::SpecDb& db, const std::string& label, const sim::Equipment* equipment) {
+    if (car >= cars_.size()) return false;
+    const bool ok = add_car(db, label, equipment);
+    cars_[car] = std::move(cars_.back());
+    cars_.pop_back();
+    contact_[car] = contact_.back(), contact_kind_[car] = contact_kind_.back();
+    contact_.pop_back(), contact_kind_.pop_back();
+    return ok;
+}
+
 bool RaceSound::add_car(const std::string& label, const CarSoundFiles& files) {
     auto s = std::make_unique<CarSound>(vfs_, mixer_, &driver_, library_);
     s->set_mix(mix_);

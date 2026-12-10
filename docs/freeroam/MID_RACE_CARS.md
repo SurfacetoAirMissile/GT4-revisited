@@ -1,67 +1,31 @@
 # Cars changing in a running race
 
-Status: design. Join-in-progress and changing a player's car in a running race are not implemented.
-They are Stage 1, steps 2 and 3, of [README.md](README.md). The `Session::CarData` grouping described
-below and Stage 1's local reset, teleport, and minimal HUD are implemented; they do not add or replace
-a race seat.
+Status: implemented. Join-in-progress and changing a player's car in a running free-roam room are
+Stage 1, steps 2 and 3, of [README.md](README.md). The shared engine's open-race admission is generic;
+GT4 enables it only for free-roam rooms. Local reset, teleport, and the minimal HUD remain as described
+in [README.md](README.md).
 
-## Why the refactor is necessary
+## The seat and per-car state
 
-### What the step asks for
+A seat's index is also the car's index in the local simulation, race flow, world and per-car arrays.
+`NetRace::seats()` maps that world order to the room's grid order. The existing seats stay in place;
+`NetRace::append_seat` adds a new final room seat and `replace_seat` keeps the same index.
 
-Step 2 wants a client to join a session that is already racing, with a spawn it can have and the
-room's cars and specs sent over the reliable channel. Step 3 wants a player to open his garage, pick
-another car, and have every other machine rebuild that player's car in place, with the session
-kept alive.
+`sim::Session` keeps its contiguous engine records, collision buffers and published states beside
+the per-car `CarData`. `append_car` builds one new GT4 entry through a single-entry session, appends
+each store and rebuilds collision bodies and pair tables. `replace_car` rebuilds from the selected
+entry and restores only the old record position and heading. `Session::solo` copies the selected
+`CarData` into a one-car prediction session.
 
-Both come down to one operation: a car that did not exist when the race started has to appear in
-the running race on every machine, and a car that exists has to change model while the race goes
-on. Today nothing can do either. The rest of this section shows where the current code fixes the
-set of cars, and why the obvious workarounds do not hold.
+`RaceFlow` keeps each car's crossings and running order. `RaceWorld` owns visuals, moving parts,
+drivers, map entries and sound; it prepares a changed visual asynchronously, uploads it on the main
+thread and applies changes between steps. `NetField` creates a new prediction from the car's solo
+session and ignores snapshots already in flight from its previous model.
 
-### A race's cars are fixed when it starts
+### Engine admission
 
-Every layer builds its per-car state once, from the list of cars the race starts with.
-
-**The simulation.** `sim::Session` builds every car from the entries supplied to its constructor
-(`src/gt4r/sim/session.cpp`). Each car's parameter block, spec, equipment, layout, speed tables,
-driver aids, and start state are prepared there. The engine car records (`cars_`), collision data
-(`bodies_` and `body_cars_`), and published states (`states_`) remain separate contiguous vectors.
-The other per-car context is grouped in `car_data_`, a vector of `Session::CarData` values in
-`src/gt4r/sim/session.h`; it includes the GT4 record, layout, speed tables, aids, mail, equipment,
-pose and display state, among other fields. All of these lists are still sized at construction, and
-there is no operation to append or replace a car.
-
-**The one-car prediction.** A remote car is predicted by `Session::solo` (`session.cpp`). It copies
-the engine record, collision body, `CarData`, and published state for the selected car into a
-one-car session, then clears prediction-only state such as controller mail and poses. Grouping the
-context in `CarData` means a new field there follows the copy automatically; any per-car storage kept
-outside it still needs explicit handling in `solo`. The fixed-size construction and the absence of
-append/replace operations remain the barriers to changing the room's roster.
-
-**The race world.** The app builds the car visuals before the race starts. Visuals are keyed by
-model, so cars that share a model share one visual (`visuals_by_model`); `CarVisual::make_unuploaded`
-decodes models on worker threads. `RaceWorld::build_simulation` assembles the per-car visuals,
-motions, and drivers, while `restart_world` reuses the visuals. There is no running-race operation
-that changes this set or replaces one car's model.
-
-**The race flow.** `RaceFlow::begin(setup, cars)` sizes its per-car records from the car list it is
-given (`src/gt4r/race/race_flow.cpp`). Crossings, laps, finish order, and places are indexed by car.
-There is no call that adds a record.
-
-**The net layer.** A race's seats are fixed when `NetRace` is constructed: `seat_order` maps the
-lobby's car list to seats, and `NetRace::standing_` holds one entry per seat
-(`src/gt4r/net/net_race.cpp`, lines 19 to 33). `NetField` builds one remote car per seat from the
-car info it is given, posing it and attaching a prediction (`src/gt4r/net/net_field.cpp`, lines 19
-to 31). A seat's index is also the index of that car in the simulation, in the flow, in the world,
-and in every per-car array above. Adding a seat means adding one to every one of those lists in
-step, on every machine.
-
-### The engine does not admit a joiner into a running race
-
-The shared engine's `Session` refuses a joining player while a race runs. In the host's Hello
-handler (`engine/gt3r/src/net/session.cpp`, line 1281) the rejection is "a race is running", and the
-check is `phase_ != Phase::Lobby`.
+`Settings::open_race` is off by default. GT4 sets it only for free-roam rooms. Protocol 7 accepts a
+Hello during `Racing` only when that setting is on; `Loading` and a full session still reject joins.
 
 The engine's race phases are set by three messages, and each one reaches everybody:
 
@@ -72,16 +36,11 @@ The engine's race phases are set by three messages, and each one reaches everybo
 - `go()` moves everyone to `Racing` at the start moment.
 - `lobby()` moves everyone back to `Lobby`.
 
-A state's tick is checked against the newest one kept for that player, and the engine's own comment
-says ticks "restart with each Load" (session.cpp, around line 1210). So a second `Load` is a reset of
-the whole room, not a message to one player.
+`load()` resets the room's remote states and ticks, so it remains refused during `Racing`. Instead,
+`Session::admit` sends a `Roster` before a private `Load` and `Go` to the joiner. Existing players
+receive the reliable `Seat` event after the roster; their simulation and race clock are not reset.
 
-This means a joiner cannot be admitted by calling `load()`: that would reset every machine's race,
-and the others would need a fresh start. It also means the engine must be able to admit a joiner
-during `Racing` with a `Load` and a `Go` addressed to that joiner alone, while the others receive a
-new kind of message that adds a seat and changes nothing else.
-
-### Workarounds that do not hold
+### Alternatives that do not provide in-place changes
 
 **Restart the race for everyone when someone joins or changes car.** The world is rebuilt from the
 roster, which the code can already do (`restart_world` plus a new `Load`). But every machine then
@@ -103,60 +62,50 @@ map.
 starts the cars from their starting places, so it has the same loss of state as a full restart and
 gives a joiner no seat.
 
-So the operation is needed in every layer: add a car to a running race, and replace a car's model in
-place, each on every machine, without resetting the others.
+Neither alternative provides a car in a new seat and a same-seat model replacement without resetting
+the other cars.
 
-### The clock has to match
+### The room clock
 
-A remote car is predicted up to the receiving machine's race clock, using the owner's newest state
-(`docs/specs/net.md`, "The prediction"). A state from ahead of that clock waits, and an older car is
-held. Both comparisons use the room's clock, which started with the race.
-
-A joiner's race starts at its own zero when it loads. Its states must therefore carry the room's
-clock, not its own, or every other machine would hold or wait on them. The joiner's clock needs a
-base: the room's clock at the moment it joins. Its start ghost (`kStartGhost`, three seconds in
-`net_field.cpp`) and any other timing based on the race's start must also count from the joiner's own
-join, or a joiner would skip them.
+Remote prediction compares each state with the receiving machine's race clock (`docs/specs/net.md`,
+"The prediction"). On a late `Go`, `NetRace` records the elapsed room steps as `clock_base` and adds
+that offset to local flow time for sent snapshots, prediction and service events. The joiner's
+three-second ghost begins at its join time rather than the room's original start.
 
 ### Constraints the design has to respect
 
 - **Mod car packages move only in the lobby.** The engine's package transfer is paced to run only
   when the session is in its lobby (`pump_transfers`, session.cpp, around line 2100). A joiner whose
-  car is a mod car this room lacks cannot have the package during a race, so such a car cannot be
-  admitted or swapped to mid-race. The rule has to say so, rather than fail silently.
+  car is a mod car this room lacks cannot have the package during a race. The host rejects a join or
+  swap whose car cannot be built and validated on the room's machines.
 - **Car records travel during a race.** `set_car_info` has no phase check, so a car change can be
   published to the room while racing. The lobby's `poll` returns early during a race, but publishing
   does not go through `poll`, so the record still goes out.
 - **Online races are not recordable.** A race with a remote car cannot be saved as a replay
   (`RaceWorld::recordable`), so a room that admits joiners does not change the replay format.
 
-## What changes
+## Implementation
 
-The work follows the layers above, from the bottom up.
+The running-race operations update every layer at a frame boundary.
 
 ### 1. Simulation: build one car, add it, replace it
 
-- Move the constructor's per-car body into a function that builds the car for an entry at index
-  `i`, and a function that appends a car: it grows every per-car member by one and builds the new car
-  with that function. The constructor becomes a loop over the append function. The loop and the
-  append then share one code path, which removes the case where a new member is sized in only one
-  of them.
-- Replace a car: rebuild index `i` from a new entry, and keep the car's physical state (position,
-  heading, velocity, angular velocity, wheel state). Fuel, tire wear, and the odometer come from the
-  new car's condition block (`Entry::condition`), not from the old car. The collision bodies and pair
-  tables are rebuilt after either operation.
-- **Implemented foundation:** `Session::CarData` groups the per-car context copied by `solo`. The
-  engine car records, collision buffers, and published `CarState`s remain separate contiguous
-  vectors for their existing APIs. The remaining work is to factor car construction for append and
-  replacement, with all associated state kept in sync.
-- An invariant test: after any append or replace, every per-car member has the same size.
+- `Session::append_car` builds the new entry through the same single-entry constructor path used for
+  a race start, appends the grouped and contiguous per-car data, and rebuilds collision bodies and
+  pair tables. `car_storage_consistent()` checks the vectors stay aligned.
+- `Session::replace_car` rebuilds from the new entry and keeps only the old record position and
+  heading. It resets velocity, angular motion, wheel state, fuel and other running state; the new
+  condition block supplies the odometer and garage condition. The collision bodies and pair tables
+  are rebuilt.
+- These running operations are supported on GT4 sessions. `Session::CarData` groups the context
+  copied by `solo`, while engine records, collision buffers, and published `CarState`s remain
+  contiguous for their existing APIs.
 
 ### 2. Race flow: add a record
 
-`RaceFlow` gains an operation that appends a car record, placed by the car's current position on the
-course, and a replace that keeps the record. A free-roam room has no lap or time limit or finish;
-the new record still needs to participate in the running order. Races with lap limits do not admit
-joiners (a room rule), so the finish logic for an added car is not needed in this step.
+`RaceFlow::append_car` adds a record at the car's current course position and orders it with the
+running cars. `replace_car` retains crossings and timing while rebasing the replaced car's current
+course position. The room only enables admission in free roam, which has no finish condition.
 
 ### 3. Race world: visuals, motions, drivers, the map
 
@@ -165,26 +114,25 @@ joiners (a room rule), so the finish logic for an added car is not needed in thi
   car.
 - A car's motion, its driver figures (`moving_driver`), and its entries in the map and the place
   list are created with it, and removed with it when a car is replaced.
-- The race sound follows the car list. Which per-car sound inputs need a new voice when a car
-  arrives is to be confirmed in `audio::RaceSound` before this step begins.
+- The race sound follows the car list; `RaceSound` can append or replace one car's sound.
 
 ### 4. Net: seats
 
-- `NetRace` gains an operation to append a seat (its index is the next free one) and to replace a
+- `NetRace` appends a seat at the next free index and replaces a
   seat's car. A seat keeps its index on replacement, so the other seats, the flow, and the world do not
   move.
-- `NetField` gains an operation to add a remote car (`set_posed`, then a prediction attached from the
+- `NetField` adds a remote car (`set_posed`, then a prediction attached from the
   new car's solo session) and to replace one (a new solo session, a fresh `RemoteCar`, and a ghost
   until its first state arrives, which is the existing "no state yet" rule).
-- The clock base (above) is applied to every state a joiner sends and to every timing the joiner
-  makes from its own start.
+- A joiner's elapsed room steps form its `clock_base`; snapshots, predictions and service timings
+  use the room clock. Its initial three-second ghost is measured from its own join time.
 
 ### 5. Engine: admit a joiner to a running race
 
 All of this is generic and belongs in the shared engine's documentation as well.
 
-- `Settings` gains an `open_race` flag. The host sets it, and the settings message carries it at the
-  end, so an older reader ignores it. Off by default: nothing changes for races that do not set it.
+- `Settings::open_race` is carried at the end of the settings message and is off by default. Protocol
+  7 adds the reliable `Seat` message.
 - The Hello check accepts a joiner while the session is `Racing` and `open_race` is set. It still
   refuses while `Loading` (a joiner would miss the start), and it still refuses when the session is
   full.
@@ -205,10 +153,9 @@ Each piece is checked by a loopback test in `tests/test_net_session.cpp`: an adm
   the `Load` case, `src/gt4r/net/lobby.cpp`). A seat without a car record is an error, not a skipped
   car, once joins exist.
 - A player already in a race learns of a joiner from `Seat`, reads the joiner's record from the
-  session's car info, and appends the seat.
-- A car change is published as a changed record. A receiver that sees the owner's car change replaces
-  that seat's car, after the car passes the room's limits (`car_problem`). The owner rebuilds its own
-  car the same way, keeping its pose.
+  session's car info, validates it, prepares the visual, and appends the seat.
+- A car change is published as a changed record. Each receiver validates it against the room's
+  limits; the owner and peers replace the same seat while keeping its index.
 - A joiner's car model is decoded before its seat is shown, so the first frame of a joiner does not
   wait on a decode. Where that cannot be arranged, the joiner appears after its model is ready.
 
@@ -224,34 +171,17 @@ Each piece is checked by a loopback test in `tests/test_net_session.cpp`: an adm
 - Two copies of the app, one joining a running free roam, directly and through a relay server
   (in the style of the existing `net_race_six_cars` test).
 
-## Order of work
+## Verification and remaining check
 
-1. Engine admission, `Seat`, and the joiner's `Load` and `Go`, with loopback tests. The change is
-   inert until a room sets `open_race`.
-2. Simulation: the append and replace functions, with the invariant test for the grouped and
-   contiguous per-car data.
-3. Race flow: append and replace.
-4. Race world: visuals, motions, drivers, map entries, and the sound check.
-5. Net: seats, `NetField` add and replace, and the clock base.
-6. Lobby: the joiner's path, car changes in a running room, and the limits check.
-7. **Implemented separately:** Stage 1's reset and teleport controls stand the local car and rebase
-   its course progress. The regular snapshot's `respawned` flag covers the relocation for 30 states;
-   no pit-stop service event or new room message is needed (`docs/specs/net.md`).
-8. Use focused tests for each layer. Exercise joining and replacing cars with two app copies, directly
-   and through a relay; see `CLAUDE.md` for the full-suite policy.
+Focused engine, race-flow and simulation tests cover admission, room-clock alignment, appended and
+replaced state, and the vector-size invariant. The remaining end-to-end check is two app copies joining
+and swapping cars directly and through a relay; see `CLAUDE.md` for the full-suite policy.
 
-The `CarData` grouping is already in place; it does not make the fixed car lists dynamic. The append,
-replace, join, and live car-change operations above remain the design work.
+## Settled behavior
 
-## Open questions
-
-- **What a swapped car keeps.** The proposal: position, heading, and velocity carry over; fuel follows
-  the room's fuel option; tire wear and the other condition values come from the new car's garage
-  record. The alternative is to keep the old car's wear. The first is simpler and matches what a
-  garage car brings to a race.
-- **The seat cap.** The lobby caps a room at six players (`kMaxLobbyPlayers`). A running room then has
-  at most six seats, and a seat that a player leaves stays in the race as a retired car until the room
-  ends. Is that acceptable for free roam, or should a leaver's seat be reused by the next joiner?
-- **The joiner's decode.** Decoding a joiner's car on the existing machines can cost a frame or more.
-  Prefetching on the lobby, when the car record arrives, avoids it. Is prefetching worth the extra
-  state, or is a short wait for the joiner acceptable?
+- A replacement keeps only position and heading. Velocity, angular velocity, wheel state and all
+  other running values reset; the selected car's condition block supplies its garage condition.
+- At most six players may be active. A departed player's seat and player ID remain reserved until
+  the room returns to the lobby; seat indices are append-only up to the race field limit.
+- Each copy decodes a join or replacement visual on a worker and adds it only when ready, at a step
+  boundary. A joiner waits for a clear spawn among the grid, pit stops and road positions.

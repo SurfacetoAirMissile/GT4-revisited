@@ -1,8 +1,8 @@
 # Online races
 
 Two or more copies of the game race each other, each player with his own car: on one network (LAN) or
-through a relay server. The transport is the shared engine's, unchanged (`engine/gt3r/src/net/`:
-the lobby, the reliable channel, hole punching, the relay, the clocks' agreement; its
+through a relay server. The transport is the shared engine's (`engine/gt3r/src/net/`:
+the lobby, reliable channel, hole punching, relay, clock agreement, and generic open-race admission; its
 `docs/dev/ONLINE.md`). What is Gran Turismo 4's is here: the car's state, the posed cars, the
 prediction, the race's rules, and the lobby's pages and cars.
 
@@ -294,6 +294,8 @@ laps apart, once one has finished, before the first state, after its player left
 | Boost | by `lan_boost` (0x354EB8's numbers), the rubber band from the leader; off by default | the same |
 | Fuel | as the race row's (`sample_entry_1`) on the course; the room's Fuel option off: none | the same |
 | Free roam | the room's option (off by default): no lap or time limit, no finish condition, and no wrong-way indicator; the grid start has no 10 s hold (the shared 1.5 s countdown still applies). The race HUD hides lap and position counters; the online standings still order cars by progress, while minimal HUD hides their rank numbers | — |
+| Join in progress | free-roam rooms only: a validated player receives a private `Load` and `Go` at the room's start moment; current players append a reliable `Seat` without reloading. The joiner's state uses a room-clock base and a clear spawn. Retired seats and their player IDs are not reused until the lobby; the room admits at most six active players and 32 total seats | — |
+| Car swap | free-roam only: the player's active-save garage picker runs over the online pause while the race continues. A validated new car record rebuilds its simulation, prediction and visual at a step boundary. The old position and heading carry over; velocity and other running state reset, with odometer and condition from the selected garage record | — |
 | Collisions | the room's option (on by default): off, no two cars touch (each pair is a ghost to the other, `NetField::set_collisions`) | — |
 | Penalty | none | none: the host's kind is sent, but the conductor's virtual 26 (0x34CA20) takes it only in a `RaceArcadeSingle` (0x3BFD00); a LAN race keeps its row's, which has none |
 | Handicap | none | none |
@@ -303,6 +305,8 @@ laps apart, once one has finished, before the first state, after its player left
 | Plausibility | speed, jumps, acceleration and motion of the others' cars by the engine's checks, reported to the host | none |
 
 Free-roam reset and teleport are local, rebindable controls (`docs/specs/input.md`). Reset tries the nearest road point and only moves the car when the point is clear. Teleport opens a player picker and places the local car at a clear road point behind or beside the selected car; the target does not move. Both stand the local car stopped and suppress its input for that relocation step. The race rebases the local car's course-distance baseline, so the relocation is not counted as a line crossing. The regular state snapshot carries the new pose and motion; no separate room message is sent. The owner marks the next 30 snapshots as `respawned`, so the plausibility check does not treat the displacement as an unexplained jump.
+
+When a free-roam player joins after `Go`, their `NetRace` starts at the elapsed room step and translates local `RaceFlow` time into the room clock for snapshots and service events. New and replaced cars stay ghosted until their first new state; a join or swap also has the normal three-second joining ghost. Visual decoding happens on a worker; the main thread uploads and applies the change between steps. Mid-race package transfer is unavailable, so every joining or swapped car must already be buildable and pass the host's limits on each machine.
 
 Settings > Online races > **Free-roam minimal HUD** is a local preference (`[online] minimal_hud`, default `0`), not a room rule. It shows the map, speed, gear, tachometer, and player names while hiding race time, car name, lap and position counters, and rank numbers in the standings list.
 

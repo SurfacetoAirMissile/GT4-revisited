@@ -51,6 +51,49 @@ void NetField::before_step(s64 clock) {
     }
 }
 
+size_t NetField::append_car(CarInfo info, s64 joined_clock) {
+    const size_t index = cars_.size();
+    cars_.emplace_back();
+    Car& car = cars_.back();
+    car.info = std::move(info);
+    car.joined_clock = joined_clock;
+    race_->set_posed(index, true);
+    car.remote.attach(race_->solo(index));
+    if (tire_change_) tire_change_(*car.remote.car(), car.remote);
+    car.check.set_car(car.info.top_speed > 0 ? car.info.top_speed : 150.0f);
+    update_ghosts(joined_clock);
+    return index;
+}
+
+void NetField::replace_car(size_t car, CarInfo info, s64 clock, u32 ignore_through_tick) {
+    if (car >= cars_.size()) return;
+    Car& current = cars_[car];
+    current.info = std::move(info);
+    current.joined_clock = clock;
+    current.ignore_through_tick = ignore_through_tick;
+    current.finished = false;
+    current.lapped = false;
+    current.late = false;
+    current.contact = current.reported = -1 << 30;
+    if (car == ours_) {
+        placed_ = false;
+        mark_respawned();
+        update_ghosts(clock);
+        return;
+    }
+    current.remote = RemoteCar{};
+    current.remote.attach(race_->solo(car));
+    if (tire_change_) tire_change_(*current.remote.car(), current.remote);
+    current.check = gt3r::race::Plausibility{};
+    current.check.set_car(current.info.top_speed > 0 ? current.info.top_speed : 150.0f);
+    update_ghosts(clock);
+}
+
+void NetField::set_ours_joined_clock(s64 clock) {
+    if (ours_ < cars_.size()) cars_[ours_].joined_clock = clock;
+    update_ghosts(clock);
+}
+
 void NetField::after_step(s64 clock) {
     hits_.clear();
     for (const sim::Session::CarContact& k : race_->car_contacts()) {
@@ -89,6 +132,7 @@ CarSnapshot NetField::state(const race::CarInput& input, s64 clock, int laps) {
 void NetField::receive(size_t car, CarSnapshot s, s64 clock) {
     if (car >= cars_.size() || car == ours_ || cars_[car].gone) return;
     Car& c = cars_[car];
+    if (s.tick <= c.ignore_through_tick) return;
     if (c.remote.has() && s.tick <= c.remote.latest().tick) return;
     if (!sane(s, race_->spec(car).gears())) return;
     complete_snapshot(s);
@@ -107,6 +151,7 @@ void NetField::add_service(size_t car, const std::vector<ServiceEvent>& events, 
 }
 
 void NetField::set_tire_change(const std::function<void(sim::Session& solo, RemoteCar& car)>& make) {
+    tire_change_ = make;
     for (size_t i = 0; i < cars_.size(); ++i)
         if (i != ours_ && make && cars_[i].remote.car()) make(*cars_[i].remote.car(), cars_[i].remote);
 }
@@ -179,8 +224,9 @@ void NetField::update_ghosts(s64 clock) {
         Car& c = cars_[i];
         if (i == ours_) continue;
         const bool no_state = !c.remote.has();
+        const s64 start = std::max(c.joined_clock, cars_[ours_].joined_clock);
         c.why = c.gone ? "left the race" : c.finished || cars_[ours_].finished ? "finished" : no_state ? "no state yet" : !collisions_ ? "collisions are off in this room" :
-                c.late ? "round trip above the lobby's limit" : clock < kStartGhost ? "the start" : c.lapped ? "a lap apart" : "";
+                c.late ? "round trip above the lobby's limit" : clock - start < kStartGhost ? "the start" : c.lapped ? "a lap apart" : "";
         c.ghost = c.why[0] != 0;
         race_->set_ghost(i, c.ghost);
     }

@@ -90,6 +90,26 @@ void RaceFlow::rebase(size_t car, float course_v) {
     cars_[car].back = 0;
 }
 
+size_t RaceFlow::append_car(std::span<const CarState> cars) {
+    if (cars.size() != cars_.size() + 1) return cars_.size();
+    CarRecord record;
+    record.prev_v = cars.back().course_v;
+    record.has_v = true;
+    for (const CarRecord& current : cars_) record.counter = std::max(record.counter, current.counter);
+    cars_.push_back(record);
+    order_.push_back(cars_.size() - 1);
+    if (practice_.size()) practice_.push_back(cars_.size() - 1);
+    sort_order(cars);
+    return cars_.size() - 1;
+}
+
+void RaceFlow::replace_car(size_t car, const CarState& state, std::span<const CarState> cars) {
+    if (car >= cars_.size() || cars.size() != cars_.size()) return;
+    cars_[car].prev_v = state.course_v;
+    cars_[car].has_v = true;
+    sort_order(cars);
+}
+
 float RaceFlow::progress(size_t i, const CarState& c) const {
     // Behind the line before the first crossing.
     const float v = cars_[i].counter == 0 && c.course_v > setup_.lap_length * 0.5f ? c.course_v - setup_.lap_length : c.course_v;

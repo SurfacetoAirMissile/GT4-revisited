@@ -97,6 +97,12 @@ public:
     const Member& mine() const { return mine_; }
     // Changes our record (sent when it differs).
     void change(const std::function<void(Member&)>& f);
+    // Refresh a record received by the running race (Lobby::poll is not running then).
+    void refresh_car_records() { refresh(); }
+    // Decode and validate one player's current car record for the running race.
+    std::optional<RaceCar> race_car(u8 id, const std::string& course, std::string* why = nullptr);
+    // Publish a changed local car record without leaving the running session.
+    void change_running_car(const CarChoice& choice);
     // The records changed since the last call (raceMenuChanged 0x1F7520).
     bool changed();
 

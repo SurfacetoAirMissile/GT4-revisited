@@ -109,7 +109,7 @@ std::optional<CourseRow> course_row(db::SpecDb& db, const std::string& course) {
 
 Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const course::Runway> road, std::span<const Entry> entries,
                  std::optional<CourseRow> course, const Options* options)
-    : road_(std::move(road)) {
+    : road_(std::move(road)), course_(course), build_options_(options ? *options : Options{}) {
     if (!road_) throw std::runtime_error("session: no road");
     if (entries.empty()) throw std::runtime_error("session: no cars");
     ground_ = std::make_shared<RoadGround>(*road_);
@@ -264,13 +264,7 @@ Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const c
     }
     // The collision bodies (0x45B978: an octagon from the body's extents, the mass and the yaw inertia).
     walls_ = std::make_shared<collide::Walls>(*road_, *ground_);
-    bodies_.resize(cars_.size());
-    body_cars_.resize(cars_.size());
-    for (size_t i = 0; i < cars_.size(); ++i) {
-        const ex::Params& p = cars_[i].p;
-        collide::build(bodies_[i], int(i), p.body_front, p.body_rear, p.body_width, p.mass, p.yaw_inertia);
-    }
-    collide::pair_tables(bodies_);
+    rebuild_collision();
     if (prologue_ && road_->gtrw) prologue_collide_ = std::make_unique<prologue::Collision>(*road_->gtrw, cars_); // (Prologue's: Gran Turismo 3's step)
     // A standing start: the last two seconds of the race's countdown before the session's time 0, the cars held
     // (F + 0x4BC) while the engines idle and the bodies settle on their springs (the original's countdown runs
@@ -300,6 +294,59 @@ Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const c
             if (entries[i].control == 0) cars_[i].driver_kind = 1;
             publish(i);
         }
+}
+
+void Session::rebuild_collision() {
+    if (!walls_) walls_ = std::make_shared<collide::Walls>(*road_, *ground_);
+    bodies_.resize(cars_.size());
+    body_cars_.assign(cars_.size(), collide::CarIn{});
+    for (size_t i = 0; i < cars_.size(); ++i) {
+        const ex::Params& p = cars_[i].p;
+        collide::build(bodies_[i], int(i), p.body_front, p.body_rear, p.body_width, p.mass, p.yaw_inertia);
+    }
+    collide::pair_tables(bodies_);
+}
+
+size_t Session::append_car(db::SpecDb& db, const Program& program, const Entry& entry) {
+    if (!gt4_rules_ || cars_.size() >= gt3r::sim::exact::kMaxCars) throw std::runtime_error("session: cannot append a car to this race");
+    Options options = build_options_;
+    options.hold_steps = 0;
+    Session one(db, program, road_, std::span<const Entry>(&entry, 1), course_, &options);
+    if (!one.gt4_rules_) throw std::runtime_error("session: a running race can only append a GT4 car");
+
+    const size_t index = cars_.size();
+    cars_.push_back(one.cars_[0]);
+    cars_.back().index = u8(index);
+    car_data_.push_back(one.car_data_[0]);
+    states_.push_back(one.states_[0]);
+    publish(index);
+    rebuild_collision();
+    return index;
+}
+
+void Session::replace_car(size_t car, db::SpecDb& db, const Program& program, const Entry& entry) {
+    if (!gt4_rules_ || car >= cars_.size()) throw std::runtime_error("session: cannot replace this car");
+    Options options = build_options_;
+    options.hold_steps = 0;
+    Session one(db, program, road_, std::span<const Entry>(&entry, 1), course_, &options);
+    if (!one.gt4_rules_) throw std::runtime_error("session: a running race can only replace with a GT4 car");
+
+    const ex::Car& old = cars_[car];
+    const ex::Vec3 old_pos = old.pos;
+    const F x = old.pos.x, y = old.pos.y, z = old.pos.z, heading = old.heading;
+    const bool posed = car_data_[car].posed;
+    cars_[car] = one.cars_[0];
+    cars_[car].index = u8(car);
+    car_data_[car] = one.car_data_[0];
+    car_data_[car].posed = posed;
+    reposition_standing(car, x, y, z, heading);
+    const ex::Vec3 placed = cars_[car].pos;
+    cars_[car].pos = old_pos;
+    cars_[car].heading = heading;
+    car_data_[car].hold_heading = heading;
+    settle_moved(car, placed);
+    publish(car);
+    rebuild_collision();
 }
 
 rules::PoseHooks Session::pose_hooks() {

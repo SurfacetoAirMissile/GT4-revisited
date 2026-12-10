@@ -85,6 +85,8 @@ struct PitRace {
 class PitStops {
 public:
     PitStops(const Field& field, const Program& program, size_t cars, PitHooks hooks = {}, PitRace race = {});
+    void append_car(int box_place);
+    void replace_car(size_t car);
 
     // B-spec's pit command (0x3F19E0 command 6) or any request: the car goes in at the pit lane's entry.
     void request(size_t car) { if (car < cars_.size()) cars_[car].flags |= 8; }

@@ -87,6 +87,7 @@
 #include "gt4r/sim/ai/grid.h"
 #include "gt4r/sim/rules_start.h"
 #include "gt4r/menu/game.h"
+#include "gt4r/menu/game_network.h"
 #include "gt4r/menu/game_settings.h"
 #include "gt4r/menu/game_settings.h"
 #include "gt4r/menu/logger.h"
@@ -95,6 +96,7 @@
 #include "gt4r/net/net_race.h"
 #include "gt4r/net/online_race.h"
 #include "gt4r/net/online_payout.h"
+#include "gt4r/net/lobby.h"
 #include "race/controls.h"
 #include "race/race_audio.h"
 #include "race/interp.h"
@@ -1609,6 +1611,27 @@ public:
         world_->note_service(net_ != nullptr);
         if (net_) net_->set_tire_change(world_->prediction_tire_change()); // (the others' pit stops on their predictions)
         if (net_ && world_->session()) net_->attach(*world_->session());
+    }
+    size_t append_online_car(const WorldEntry& entry, const net::RaceCar& car, RaceWorld::PreparedCar prepared, s64 room_clock) {
+        const size_t index = world_->append_car(entry, std::move(prepared));
+        if (index != flow_.car_count()) throw std::runtime_error("race: flow and world car indices diverged");
+        if (!spawn_online_car(index)) post_notice("No clear spawn was found for " + car.player);
+        const size_t added = flow_.append_car(world_->cars());
+        if (added != index) throw std::runtime_error("race: flow rejected an appended car");
+        inputs_.resize(index + 1);
+        laps_seen_.resize(index + 1, 0);
+        split_prev_.resize(index + 1, -1.0f);
+        labels_.clear(), prev_cars_.clear(), blended_.clear();
+        if (net_) net_->append_seat(car, room_clock);
+        return index;
+    }
+    void replace_online_car(size_t index, const WorldEntry& entry, const net::RaceCar& car, RaceWorld::PreparedCar prepared, s64 room_clock) {
+        if (index >= flow_.car_count()) return;
+        world_->replace_car(index, entry, std::move(prepared));
+        flow_.replace_car(index, world_->cars()[index], world_->cars());
+        if (net_) net_->replace_seat(index, car, room_clock);
+        labels_.clear(), prev_cars_.clear(), blended_.clear();
+        if (index == 0) camera_.reset(world_->cars()[0]), replay_camera_.reset(), view_cut_ = true;
     }
     s64 net_clock() const { return net::NetRace::race_clock(flow_.hold_left(), flow_.clock()); }
     void step_online(const race::RaceFlow::Events& ev) {
@@ -3699,6 +3722,54 @@ public:
         wrong_prev_ = world_->cars()[0].course_v, wrong_way_ = false;
         return true;
     }
+    bool spawn_online_car(size_t car) {
+        sim::Session* session = world_->session();
+        if (!session || car >= world_->car_count()) return false;
+        const course::Runway& road = world_->course().road();
+        const auto [length, width] = world_->car_size(car);
+        const float radius = std::hypot(length, width) * 0.5f;
+        auto try_place = [&](const course::Runway::Place& place) {
+            sim::GroundHit hit;
+            if (!session->ground().at_place(place.pos, hit)) return false;
+            const sim::Vec3 point = hit.point;
+            sim::RoadGround::WallHit wall;
+            if (session->ground().nearest_wall(point, radius + 1.0f, wall) && wall.distance < radius + 0.5f) return false;
+            const std::span<const race::CarState> states = world_->cars();
+            for (size_t other = 0; other < states.size(); ++other) {
+                if (other == car) continue;
+                const auto [other_length, other_width] = world_->car_size(other);
+                const float clearance = radius + 0.5f * std::hypot(other_length, other_width) + 1.0f;
+                const float dx = states[other].position.x - point.x, dz = states[other].position.z - point.z;
+                if (dx * dx + dz * dz < clearance * clearance) return false;
+            }
+            if (!world_->stand_car_at(car, point.x, point.y, point.z, place.heading)) return false;
+            world_->refresh_driver(car);
+            if (car == 0) {
+                flow_.rebase(0, world_->cars()[0].course_v);
+                if (net_) net_->mark_respawned();
+            }
+            return true;
+        };
+        for (const course::Runway::Place& place : road.grid)
+            if (try_place(place)) return true;
+        for (const course::Runway::Place& place : road.pit_stops)
+            if (try_place(place)) return true;
+        for (size_t checkpoint_index = 0; checkpoint_index < road.checkpoints.size(); ++checkpoint_index) {
+            const course::Runway::Checkpoint& checkpoint = road.checkpoints[checkpoint_index];
+            const course::Runway::Checkpoint& next = road.checkpoints[(checkpoint_index + 1) % road.checkpoints.size()];
+            const float dx = next.middle.x - checkpoint.middle.x, dz = next.middle.z - checkpoint.middle.z;
+            const float heading = std::hypot(dx, dz) > 0.01f ? std::atan2(dx, dz) : road.grid.empty() ? 0.0f : road.grid.front().heading;
+            for (const float side : {0.0f, -4.0f, 4.0f, -8.0f, 8.0f}) {
+                course::Runway::Place place;
+                place.pos = checkpoint.middle;
+                place.pos.x += std::cos(heading) * side;
+                place.pos.z -= std::sin(heading) * side;
+                place.heading = heading;
+                if (try_place(place)) return true;
+            }
+        }
+        return false;
+    }
     std::array<sim::ai::PitStops::StopRecord, 4> pit_record(size_t car) const { return world_->pit_record(car); }
     int pit_stops(size_t car) const { return world_->pit_stops(car); }
     std::optional<std::array<u8, 0x40>> bspec_record() const { return world_->bspec_record(0); }
@@ -4516,6 +4587,232 @@ public:
         return true;
     }
 
+    static bool same_online_car(const net::RaceCar& a, const net::RaceCar& b) {
+        const bool equipment = a.equipment.has_value() == b.equipment.has_value() &&
+                               (!a.equipment || a.equipment->bytes == b.equipment->bytes);
+        return a.label == b.label && a.paint == b.paint && a.condition == b.condition && equipment && a.wing == b.wing &&
+               a.automatic == b.automatic && a.asm_on == b.asm_on && a.tcs_on == b.tcs_on && a.wheel_aid == b.wheel_aid &&
+               a.driver == b.driver && a.digest == b.digest;
+    }
+
+    static WorldEntry world_entry_of(const net::RaceCar& car, int grid_place, bool remote) {
+        WorldEntry entry;
+        entry.label = car.label, entry.paint = car.paint, entry.grid_place = grid_place;
+        entry.automatic = car.automatic, entry.asm_on = car.asm_on, entry.tcs_on = car.tcs_on, entry.wheel_aid = car.wheel_aid;
+        entry.driver = car.driver, entry.equipment = car.equipment, entry.condition = car.condition, entry.wing = car.wing;
+        entry.remote = remote;
+        return entry;
+    }
+
+    void queue_online_car(u8 id) {
+        if (!online_ || !race_ || !setup_.online || !setup_.online->rules.free_roam) return;
+        net::Lobby& lobby = net::lobby();
+        lobby.refresh_car_records();
+        std::string why;
+        std::optional<net::RaceCar> car = lobby.race_car(id, setup_.course, &why);
+        const int world_index = online_->field() ? online_->field()->index_of(id) : -1;
+        if (!car) {
+            if (world_index < 0 && gt3r::net::online().is_host()) gt3r::net::online().kick(id, why);
+            else race_->post_notice("Could not change " + (gt3r::net::online().player(id) ? gt3r::net::online().player(id)->name : std::string("a player's")) +
+                                    " car: " + why);
+            return;
+        }
+        if (std::any_of(pending_online_cars_.begin(), pending_online_cars_.end(), [&](const PendingOnlineCar& p) {
+                return p.id == id && p.generation == latest_online_car_generation_[id] && same_online_car(p.car, *car) && !p.local_choice;
+            }))
+            return;
+        if (world_index >= 0) {
+            const size_t seat = online_->seats()[size_t(world_index)];
+            if (same_online_car(online_->race().cars[seat], *car)) return;
+        }
+
+        const bool remote = int(id) != gt3r::net::online().my_id();
+        int grid_place = world_index >= 0 && size_t(world_index) < race_->world().setup().entries.size()
+                             ? race_->world().setup().entries[size_t(world_index)].grid_place
+                             : int(online_->race().cars.size());
+        WorldEntry entry = world_entry_of(*car, grid_place, remote);
+        try {
+            RaceWorld::PreparedCar prepared = race_->world().prepare_car(entry, world_index < 0 ? online_->race().cars.size() : size_t(world_index));
+            const u64 generation = ++next_online_car_generation_;
+            latest_online_car_generation_[id] = generation;
+            pending_online_cars_.push_back({id, std::move(*car), std::move(entry), std::move(prepared), generation});
+        } catch (const std::exception& e) {
+            if (world_index < 0 && gt3r::net::online().is_host()) gt3r::net::online().kick(id, e.what());
+            else race_->post_notice("Could not load " + car->label + ": " + e.what());
+        }
+    }
+
+    void process_online_car_events() {
+        if (!online_ || !race_) return;
+        while (std::optional<gt3r::net::Event> event = online_->next_event()) {
+            if (event->kind == gt3r::net::Event::Kind::CarInfo) {
+                queue_online_car(event->player);
+            } else if (event->kind == gt3r::net::Event::Kind::Seat) {
+                const u8 id = event->player;
+                int world = online_->field() ? online_->field()->index_of(id) : -1;
+                if (world >= 0) continue;
+                if (std::none_of(pending_online_cars_.begin(), pending_online_cars_.end(), [&](const PendingOnlineCar& p) {
+                        return p.id == id && p.generation == latest_online_car_generation_[id];
+                    }))
+                    queue_online_car(id);
+                for (PendingOnlineCar& pending : pending_online_cars_)
+                    if (pending.id == id && pending.generation == latest_online_car_generation_[id])
+                        pending.seat_seen = true, pending.seat_index = event->seat_index;
+            }
+        }
+        if (online_->joined_in_progress() && !join_spawn_attempted_ && setup_.online && setup_.online->rules.free_roam) {
+            join_spawn_attempted_ = true;
+            if (!race_->spawn_online_car(0)) race_->post_notice("No clear spawn was found for your car");
+        }
+
+        net::Lobby& lobby = net::lobby();
+        for (size_t i = 0; i < pending_online_cars_.size();) {
+            PendingOnlineCar& pending = pending_online_cars_[i];
+            const bool current = latest_online_car_generation_[pending.id] == pending.generation;
+            const bool ready = !pending.prepared.visual.valid() || pending.prepared.visual.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+            if (!ready) {
+                ++i;
+                continue;
+            }
+            if (!current) {
+                if (pending.prepared.visual.valid()) try { pending.prepared.visual.get(); } catch (...) {}
+                pending_online_cars_.erase(pending_online_cars_.begin() + std::ptrdiff_t(i));
+                continue;
+            }
+            if (online_->field() && online_->field()->index_of(pending.id) < 0 && !gt3r::net::online().player(pending.id)) {
+                if (pending.prepared.visual.valid()) try { pending.prepared.visual.get(); } catch (...) {}
+                pending_online_cars_.erase(pending_online_cars_.begin() + std::ptrdiff_t(i));
+                continue;
+            }
+            try {
+                race_->world().complete_car_preparation(pending.prepared);
+            } catch (const std::exception& e) {
+                race_->post_notice("Could not load " + pending.car.label + ": " + e.what());
+                if (!pending.local_choice && gt3r::net::online().is_host())
+                    gt3r::net::online().kick(pending.id, "the car model could not be loaded");
+                pending_online_cars_.erase(pending_online_cars_.begin() + std::ptrdiff_t(i));
+                continue;
+            }
+            if (pending.local_choice) {
+                lobby.change_running_car(*pending.local_choice);
+                std::string why;
+                std::optional<net::RaceCar> updated = lobby.race_car(pending.id, setup_.course, &why);
+                if (!updated) {
+                    race_->post_notice("Could not change your car: " + why);
+                    if (pending.prepared.visual.valid()) try { pending.prepared.visual.get(); } catch (...) {}
+                    pending_online_cars_.erase(pending_online_cars_.begin() + std::ptrdiff_t(i));
+                    continue;
+                }
+                pending.car = std::move(*updated);
+                pending.entry = world_entry_of(pending.car, pending.entry.grid_place, false);
+            }
+            const int world = online_->field() ? online_->field()->index_of(pending.id) : -1;
+            if (world < 0 && !pending.seat_seen) {
+                if (gt3r::net::online().is_host() && !pending.admitted) {
+                    size_t active_players = 0;
+                    for (const gt3r::net::Player& player : gt3r::net::online().players()) {
+                        const int seat = online_->field() ? online_->field()->index_of(player.id) : -1;
+                        if (seat < 0 || !online_->car_gone(size_t(seat))) ++active_players;
+                    }
+                    if (active_players > net::kMaxLobbyPlayers || !gt3r::net::online().admit(pending.id)) {
+                        gt3r::net::online().kick(pending.id, "the free-roam room has no available seat");
+                        if (pending.prepared.visual.valid()) try { pending.prepared.visual.get(); } catch (...) {}
+                        pending_online_cars_.erase(pending_online_cars_.begin() + std::ptrdiff_t(i));
+                        continue;
+                    }
+                    pending.admitted = true;
+                }
+                ++i;
+                continue;
+            }
+            try {
+                if (world < 0) {
+                    if (pending.seat_index != online_->race().cars.size()) throw std::runtime_error("the room sent an unexpected seat index");
+                    race_->append_online_car(pending.entry, pending.car, std::move(pending.prepared), online_->room_clock(race_->net_clock()));
+                } else {
+                    race_->replace_online_car(size_t(world), pending.entry, pending.car, std::move(pending.prepared), online_->room_clock(race_->net_clock()));
+                }
+                std::vector<std::string> names;
+                for (const net::NetRace::Standing& standing : online_->standings()) names.push_back(standing.player);
+                race_->set_player_names(std::move(names));
+            } catch (const std::exception& e) {
+                race_->post_notice("Could not apply " + pending.car.player + "'s car: " + e.what());
+                if (world < 0 && gt3r::net::online().is_host()) gt3r::net::online().kick(pending.id, "the car could not be loaded");
+            }
+            pending_online_cars_.erase(pending_online_cars_.begin() + std::ptrdiff_t(i));
+        }
+    }
+
+    void open_garage_swap() {
+        if (!menus_ || !net::lobby().host_member().limits.garage_cars) {
+            race_->post_notice("This room does not allow garage cars");
+            return;
+        }
+        garage_swap_choices_ = menu::garage_choices(*menus_);
+        if (garage_swap_choices_.empty()) {
+            race_->post_notice("No garage cars are available in the active save");
+            return;
+        }
+        garage_swap_selected_ = 0;
+        garage_swap_open_ = true;
+    }
+
+    void choose_garage_swap(size_t selected) {
+        if (selected >= garage_swap_choices_.size() || !race_ || !online_) return;
+        net::Lobby& lobby = net::lobby();
+        net::CarChoice choice = garage_swap_choices_[selected].choice;
+        const net::Member& mine = lobby.mine();
+        if (mine.choice) {
+            choice.automatic = mine.choice->automatic, choice.asm_on = mine.choice->asm_on, choice.tcs_on = mine.choice->tcs_on;
+            choice.wheel_aid = mine.choice->wheel_aid, choice.driver = mine.choice->driver;
+        }
+        if (lobby.digest_car) choice.digest = lobby.digest_car(choice);
+        if (lobby.check_car)
+            if (const std::string problem = lobby.check_car(choice, lobby.host_member().limits); !problem.empty()) {
+                race_->post_notice("That car cannot race: " + problem);
+                return;
+            }
+        std::optional<sim::Equipment> equipment = lobby.build_car ? lobby.build_car(choice, setup_.course) : std::nullopt;
+        if (!equipment) {
+            race_->post_notice("That car could not be built for this course");
+            return;
+        }
+        net::RaceCar car;
+        car.id = u8(gt3r::net::online().my_id()), car.player = lobby.name(lobby.my_index());
+        car.label = choice.label, car.paint = choice.paint, car.condition = choice.condition, car.equipment = *equipment;
+        car.automatic = choice.automatic, car.asm_on = choice.asm_on, car.tcs_on = choice.tcs_on, car.wheel_aid = choice.wheel_aid;
+        car.driver = choice.driver, car.digest = choice.digest;
+        const int grid_place = race_->world().setup().entries.empty() ? 0 : race_->world().setup().entries[0].grid_place;
+        WorldEntry entry = world_entry_of(car, grid_place, false);
+        try {
+            RaceWorld::PreparedCar prepared = race_->world().prepare_car(entry, 0);
+            const u64 generation = ++next_online_car_generation_;
+            latest_online_car_generation_[car.id] = generation;
+            PendingOnlineCar pending{car.id, car, entry, std::move(prepared), generation};
+            pending.local_choice = std::move(choice);
+            pending_online_cars_.push_back(std::move(pending));
+            garage_swap_open_ = false;
+        } catch (const std::exception& e) {
+            race_->post_notice("Could not load that car: " + std::string(e.what()));
+        }
+    }
+
+    void draw_garage_swap(Ui& ui) {
+        if (!garage_swap_open_) return;
+        const float h = float(std::min<size_t>(garage_swap_choices_.size(), 8) * 22 + 52);
+        const float w = 360, x = (ui.width() - w) * 0.5f, y = (Ui::kHeight - h) * 0.5f;
+        ui.fill_round(x, y, w, h, 6, Color{12, 14, 20, 240});
+        ui.frame_round(x, y, w, h, 6, 1, colors::kOutline);
+        ui.text_center(y + 8, "CHANGE CAR - GARAGE", colors::kAccent);
+        const size_t first = garage_swap_selected_ >= 4 ? garage_swap_selected_ - 4 : 0;
+        for (size_t row = 0; row < 8 && first + row < garage_swap_choices_.size(); ++row) {
+            const size_t at = first + row;
+            const std::string& label = garage_swap_choices_[at].choice.label;
+            ui.text(x + 16, y + 28 + float(row) * 22, Ui::clip(label, w - 32), at == garage_swap_selected_ ? colors::kAccent : colors::kText);
+        }
+        ui.text_center(y + h - 17, "{Up/Down}: choose   {Cross}: swap   {Triangle}: cancel", colors::kDim);
+    }
+
     void update(App& app, double dt) override {
         // (The time from the last frame's drawing to this update: its present and the events.)
         if (render_end_ns_) outside_ns_ = SDL_GetTicksNS() - render_end_ns_;
@@ -4549,6 +4846,7 @@ public:
         if (!playing()) feedback_.stop(app.input(), 0);
         if (online_) {
             online_->frame(dt);
+            process_online_car_events();
             maybe_award_online_payout();
             online_ui_.frame(*online_, dt);
             if (online_->over()) return app.pop(); // (the host is back in its lobby)
@@ -5092,6 +5390,9 @@ public:
         if (paused_) {
             if (online_) {
                 online_ui_.draw_pause(ui, gt3r::net::online().is_host(), pause_leaving_);
+                if (!pause_leaving_ && setup_.online && setup_.online->rules.free_roam && !garage_swap_open_)
+                    ui.text_center(220, "{Cross}: change car", colors::kAccent);
+                draw_garage_swap(ui);
             } else if (pause_ && hud_) {
                 hud_->draw_movie(*pause_movie_, *pause_);
             } else {
@@ -6227,7 +6528,16 @@ private:
 
     void update_pause(App& app, const MenuInput& m, double dt) {
         if (online_) { // (the race goes on under the window)
-            if (pause_leaving_) {
+            if (garage_swap_open_) {
+                if (m.pressed(PadButton::Triangle) || m.pressed(PadButton::Circle) || m.pressed(PadButton::Start)) {
+                    garage_swap_open_ = false;
+                } else if (m.vertical() && !garage_swap_choices_.empty()) {
+                    const int count = int(garage_swap_choices_.size());
+                    garage_swap_selected_ = size_t((int(garage_swap_selected_) + count + m.vertical()) % count);
+                } else if (m.pressed(PadButton::Cross)) {
+                    choose_garage_swap(garage_swap_selected_);
+                }
+            } else if (pause_leaving_) {
                 if (m.pressed(PadButton::Cross)) {
                     close_pause("continue");
                     pause_leaving_ = false;
@@ -6241,6 +6551,8 @@ private:
                 close_pause("continue");
             } else if (m.pressed(PadButton::Square)) {
                 pause_leaving_ = true;
+            } else if (m.pressed(PadButton::Cross) && setup_.online && setup_.online->rules.free_roam) {
+                open_garage_swap();
             }
             return;
         }
@@ -7708,6 +8020,17 @@ private:
         if (!minimal_hud) ui.text_right(ui.width() - 8, Ui::kHeight - 13, race_->car_name(0), colors::kDim);
     }
 
+    struct PendingOnlineCar {
+        u8 id = 0;
+        net::RaceCar car;
+        WorldEntry entry;
+        RaceWorld::PreparedCar prepared;
+        u64 generation = 0;
+        bool seat_seen = false, admitted = false;
+        u8 seat_index = 0;
+        std::optional<net::CarChoice> local_choice;
+    };
+
     Setup setup_;
     std::vector<db::CarEntry> cars_;
     std::vector<db::CourseEntry> courses_;
@@ -7717,10 +8040,17 @@ private:
     OnlineRaceUi online_ui_;
     bool online_left_ = false, pause_leaving_ = false; // an online race left before its end; the pause window asks
     std::unique_ptr<net::NetRace> online_; // an online race between its machines (null: a race of this one)
+    std::vector<PendingOnlineCar> pending_online_cars_;
+    std::map<u8, u64> latest_online_car_generation_;
+    u64 next_online_car_generation_ = 0;
+    bool join_spawn_attempted_ = false;
     std::array<bool, 2> free_roam_controls_down_{};
     bool teleport_picker_open_ = false;
     std::vector<TeleportTarget> teleport_targets_;
     size_t teleport_selected_ = 0;
+    bool garage_swap_open_ = false;
+    std::vector<menu::GarageChoice> garage_swap_choices_;
+    size_t garage_swap_selected_ = 0;
     std::unique_ptr<RaceHud> hud_;
     std::unique_ptr<PrologueHud> prologue_hud_; // (Prologue's display, when the disc's is not Gran Turismo 4's)
     HudState hud_state_;

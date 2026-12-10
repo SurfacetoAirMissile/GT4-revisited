@@ -1153,6 +1153,54 @@ void Field::set_shadow(size_t car) {
     d->pace = tables_.pace_start[size_t(k)], d->overtake = tables_.japan && !pace_.solo, d->pace_brake = l.brake, d->pace_corner = l.corner, d->shift = l.shift;
 }
 
+void Field::append_car(Session& session, size_t car, bool shadow, const Program& program) {
+    if (car != drivers_.size() || car >= session.cars().size()) throw std::runtime_error("driver field: cars must be appended in order");
+    if (!program.known()) throw std::runtime_error("driver field: dynamic cars require a GT4 program");
+    if (prologue_) throw std::runtime_error("driver field: cannot append a Prologue car");
+    ranks_.push_back(0), near_.emplace_back(), lat_v_.emplace_back(), lat_x_.emplace_back(), rate_.emplace_back();
+    last_s_.push_back(F(session.cars()[car].course_v)), scale_.push_back(kOne), marks_.push_back({});
+
+    auto d = std::make_unique<Driver>();
+    d->car = car, d->index = int(car);
+    const Spec& spec = session.spec(car);
+    const int drive = spec.drive(), system = spec.b(0x129);
+    d->drive_class = drive == 1 ? 1 : drive == 2 ? (system == 3 ? 3 : system == 0 ? 1 : system == 5 ? 0 : 2) : 0;
+    const u8 row = wheel_layout_index(spec);
+    d->lay = rules::wheel_layout(program, row);
+    for (u32 k = 0; k < 0x54; ++k) d->lay_raw[k] = program.b(rules::kWheelLayouts + rules::kWheelLayoutSize * row + k);
+    setup(*d);
+    d->line = d->prev_line = lines_.resolve(6);
+    drivers_.push_back(std::move(d));
+    if (shadow) set_shadow(car);
+    Driver& added = *drivers_[car];
+    added.s = lines_.wrap_lap(session.cars()[car].course_v);
+    replan(added);
+}
+
+void Field::replace_car(Session& session, size_t car, bool shadow, const Program& program) {
+    if (car >= drivers_.size() || car >= session.cars().size()) return;
+    const int control = drivers_[car] ? drivers_[car]->control : 2;
+    if (!program.known() || prologue_) throw std::runtime_error("driver field: cannot replace a car in this driver field");
+    auto d = std::make_unique<Driver>();
+    d->car = car, d->index = int(car);
+    d->control = control;
+    const Spec& spec = session.spec(car);
+    const int drive = spec.drive(), system = spec.b(0x129);
+    d->drive_class = drive == 1 ? 1 : drive == 2 ? (system == 3 ? 3 : system == 0 ? 1 : system == 5 ? 0 : 2) : 0;
+    const u8 row = wheel_layout_index(spec);
+    d->lay = rules::wheel_layout(program, row);
+    for (u32 k = 0; k < 0x54; ++k) d->lay_raw[k] = program.b(rules::kWheelLayouts + rules::kWheelLayoutSize * row + k);
+    setup(*d);
+    d->line = d->prev_line = lines_.resolve(6);
+    drivers_[car] = std::move(d);
+    near_[car] = Near{}, lat_v_[car] = lat_x_[car] = rate_[car] = F();
+    last_s_[car] = F(session.cars()[car].course_v), scale_[car] = kOne, marks_[car] = {};
+    if (shadow) set_shadow(car);
+    Driver& replaced = *drivers_[car];
+    replaced.s = lines_.wrap_lap(session.cars()[car].course_v);
+    replan(replaced);
+}
+
 Field::Suggestion Field::suggestion(size_t car) const {
     const Driver* d = car < drivers_.size() ? drivers_[car].get() : nullptr;
     return d ? d->suggest : Suggestion{};

@@ -82,6 +82,7 @@ public:
     // With `equipment` the car as it is equipped (its engine, muffler, turbine kit and gearbox), else as sold.
     bool add_car(const std::string& label, const sim::Equipment* equipment = nullptr);
     bool add_car(db::SpecDb& db, const std::string& label, const sim::Equipment* equipment = nullptr); // (the car database already open)
+    bool replace_car(size_t car, db::SpecDb& db, const std::string& label, const sim::Equipment* equipment = nullptr);
     bool add_car(int sound_id, int variant);
     size_t cars() const { return cars_.size(); }
     CarSound& car(size_t i) { return *cars_[i]; }

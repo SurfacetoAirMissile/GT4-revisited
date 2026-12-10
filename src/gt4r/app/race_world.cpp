@@ -90,6 +90,11 @@ struct CarJob {
     std::promise<std::unique_ptr<race::CarVisual>> made;
 };
 
+struct DynamicCarAssets {
+    std::optional<Bytes> file, pat, wing, wheel, showroom_car, showroom_wheel, driver_set, brake_parts;
+    race::CarVisual::Options options;
+};
+
 // The race's cars, their shapes decoded on a few threads as soon as each one's files are read, while the main thread goes on to
 // the course; each is handed to the GPU as it is taken. Every car may be decoded before the first is taken, so all of them can
 // be held at once in the form that is not yet on the GPU.
@@ -526,6 +531,288 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
 }
 
 RaceWorld::~RaceWorld() = default;
+
+RaceWorld::PreparedCar RaceWorld::prepare_car(const WorldEntry& e, size_t car_index) const {
+    PreparedCar prepared;
+    prepared.label = e.label;
+    const db::CarEntry* entry = nullptr;
+    for (const db::CarEntry& c : app_.db()->cars())
+        if (c.label == e.label) {
+            entry = &c;
+            break;
+        }
+    if (!entry) throw FormatError("The car database has no car " + e.label + ".");
+    prepared.name = entry->name.empty() ? entry->label : entry->name;
+    for (const char* lang : {"american", "british", "japanese", "french", "german", "italian", "spanish"}) {
+        const db::Table* table = app_.db()->table(std::string("CAR_NAME_") + lang);
+        const db::Strings* pool = app_.db()->strings(std::string(lang) + "_StrDB");
+        if (!table || !pool) continue;
+        const ByteSpan row = table->row(entry->id);
+        if (row.size() < 12 || pool->at(rd32(row, 0)) != entry->name) continue;
+        prepared.short_name = pool->at(rd32(row, 8));
+        break;
+    }
+    if (prepared.short_name.empty()) prepared.short_name = prepared.name;
+
+    const race::CarSpec spec = race::read_car_spec(*app_.db(), entry->label);
+    std::string wing = e.wing;
+    if (wing.empty() && e.equipment) {
+        const db::PartId part = e.equipment->part(0x100);
+        if (part != db::kNoPart && db::part_table(part) == u32(db::PartTable::Wing))
+            if (const db::Labels* labels = app_.db()->labels("WING"))
+                if (const std::string* label = labels->label(db::part_row_id(part))) wing = *label;
+    }
+    std::string wheel = e.wheel;
+    if (wheel.empty() && e.equipment) {
+        const db::PartId part = e.equipment->part(0xF0);
+        if (part != db::kNoPart && db::part_table(part) == u32(db::PartTable::Wheel))
+            if (const db::Labels* labels = app_.db()->labels("WHEEL"))
+                if (const std::string* label = labels->label(db::part_row_id(part))) wheel = *label;
+    }
+    wheel = race::mod_car_wheel(*app_.db(), entry->label, wheel);
+    const int lamp_level = night_ || entry->label == kPaceCar ? 1 : 0;
+    std::shared_ptr<const race::ModCarBody> mod_body;
+    if (std::optional<race::ModCarBody> body = race::mod_car_body(*app_.db(), entry->label, false, night_ ? 2 : 0, e.paint))
+        mod_body = std::make_shared<const race::ModCarBody>(std::move(*body));
+    const bool dirt = !app_.db()->prologue() && race::course_start(*app_.db(), setup_.course).kind == 2;
+    const size_t count = car_index >= setup_.entries.size() ? setup_.entries.size() + 1 : setup_.entries.size();
+    const bool open = !app_.db()->prologue() && race::open_body(race::open_top_kind(*app_.db(), entry->label), count, dirt,
+                                                               setup_.split_screen) && app_.vfs()->exists("car/open/" + entry->model);
+    const bool showroom = setup_.showroom_cars && app_.vfs()->exists("car/menu/" + entry->model);
+    const std::string folder = showroom ? "car/menu/" : open ? "car/open/" : "car/lod/";
+    prepared.key = folder + entry->model + "#" + std::to_string(e.paint) + "#" + wing + "#" + wheel + "#" + std::to_string(lamp_level) +
+                   (mod_body ? "#" + mod_body->key() : std::string());
+
+    race::CarVisual::Options options;
+    const std::vector<u32> paints = race::car_paints(*app_.db(), entry->label);
+    options.paint = paints.empty() ? e.paint : paints[e.paint % paints.size()];
+    options.lamp_level = lamp_level;
+    options.hood_profile = true;
+    options.driver = setup_.drivers;
+    options.mod_body = mod_body;
+    if (const ByteSpan env = course_->section(course::kSlotEnv); env.size() >= 0x38) {
+        float k[2];
+        std::memcpy(k, env.data() + 0x30, sizeof k);
+        options.reflection_c0 = k[1], options.reflection_c1 = k[1] * k[0];
+    }
+    auto assets = std::make_shared<DynamicCarAssets>();
+    assets->file = app_.vfs()->read(folder + entry->model);
+    assets->pat = app_.vfs()->read(folder + entry->model + ".pat");
+    if (!assets->file || (!car::CarFile::is_car(*assets->file) && !race::CarVisual::is_gt3_car(*assets->file)))
+        throw FormatError("This car has no race model on the disc (" + entry->model + ").");
+    if (!wing.empty()) assets->wing = app_.vfs()->read("wing/lod/" + wing);
+    if (assets->wing) options.wing = *assets->wing;
+    if (!wheel.empty() && car::CarFile::is_car(*assets->file)) {
+        const std::string path = (showroom ? "wheel/menu/" : "wheel/lod/") + wheel;
+        assets->wheel = app_.vfs()->read(path);
+        if (!assets->wheel) LOG_WARN("Race car %s: no wheel model %s", entry->label.c_str(), path.c_str());
+    }
+    if (assets->wheel) options.wheel = *assets->wheel;
+    if (app_.video().showroom_wheels && !showroom && car::CarFile::is_car(*assets->file)) {
+        assets->showroom_car = app_.vfs()->read("car/menu/" + entry->model);
+        if (assets->showroom_car && car::CarFile::is_car(*assets->showroom_car)) {
+            options.showroom_car = *assets->showroom_car;
+            const std::vector<std::string> own_rims = settings::load_wheel_choice(app_.save_dir());
+            options.showroom_rim_own_colors = std::binary_search(own_rims.begin(), own_rims.end(), gt3r::to_lower(entry->label));
+            if (!wheel.empty()) assets->showroom_wheel = app_.vfs()->read("wheel/menu/" + wheel);
+            if (assets->showroom_wheel) options.showroom_wheel = *assets->showroom_wheel;
+        }
+    }
+    if (app_.video().showroom_wheels && !showroom && race::CarVisual::is_gt3_car(*assets->file)) {
+        assets->showroom_car = app_.vfs()->read("car/menu/" + entry->model);
+        if (assets->showroom_car && race::CarVisual::is_gt3_car(*assets->showroom_car)) options.showroom_car = *assets->showroom_car;
+    }
+    if (race::CarVisual::is_gt3_car(*assets->file)) assets->brake_parts = app_.vfs()->read("race/brake.bin");
+    if (assets->brake_parts) options.brake_parts = *assets->brake_parts;
+    if (setup_.drivers && car::CarFile::is_car(*assets->file) && !car::CarFile::parse(*assets->file).driver) try {
+            const race::CockpitBytes cockpit = race::read_cockpit_bytes(*assets->file);
+            const std::string path = race::character_driver_file(cockpit.kind, cockpit.co_driver, int(car_index));
+            if (!path.empty()) assets->driver_set = app_.vfs()->read(path);
+            if (assets->driver_set) options.driver_set = *assets->driver_set;
+        } catch (const std::exception&) {
+        }
+    assets->options = options;
+
+    race::PitScene::CarSizes sizes;
+    for (int axle = 0; axle < 2; ++axle) sizes.tire_width[axle] = spec.tire_width[axle], sizes.tire_radius[axle] = spec.tire_radius[axle];
+    if (const auto box = race::car_box(*app_.db(), entry->label)) sizes.width = (*box)[1], sizes.front = (*box)[2], sizes.rear = (*box)[3];
+    if (assets->file && car::CarFile::is_car(*assets->file)) try {
+            race::PitScene::read_car_file(*assets->file, sizes);
+        } catch (const std::exception&) {
+        }
+    prepared.pit_sizes = {sizes.tire_width[0], sizes.tire_width[1], sizes.tire_radius[0], sizes.tire_radius[1], sizes.width, sizes.front, sizes.rear};
+
+    if (impl_->visuals_by_model.count(prepared.key)) return prepared;
+    render::GpuContext* gpu = app_.gpu();
+    prepared.visual = std::async(std::launch::async, [gpu, assets, spec, label = entry->label] {
+        const Bytes& file = *assets->file;
+        return race::CarVisual::make_unuploaded(*gpu, file, assets->pat ? ByteSpan(*assets->pat) : ByteSpan{}, spec, assets->options, label);
+    });
+    return prepared;
+}
+
+race::CarVisual* RaceWorld::install_visual(PreparedCar& prepared) {
+    if (const auto it = impl_->visuals_by_model.find(prepared.key); it != impl_->visuals_by_model.end()) return it->second.get();
+    if (!prepared.visual.valid()) throw FormatError("The car model was not prepared.");
+    std::unique_ptr<race::CarVisual> visual = prepared.visual.get();
+    visual->upload();
+    configure_visual(*visual);
+    race::CarVisual* ptr = visual.get();
+    impl_->visuals_by_model.emplace(prepared.key, std::move(visual));
+    return ptr;
+}
+
+void RaceWorld::complete_car_preparation(PreparedCar& prepared) { install_visual(prepared); }
+
+void RaceWorld::configure_visual(race::CarVisual& visual) const {
+    if (const ByteSpan e0 = course_->section(course::kSlotEnv); e0.size() >= 0x17A4) {
+        float v[3];
+        std::memcpy(v, e0.data() + 0x1794, sizeof v);
+        visual.set_lamp_strengths(v[0], v[1], v[2]);
+        float power;
+        std::memcpy(&power, e0.data() + 0x17A0, sizeof power);
+        visual.set_lamp_type_factor(power);
+        float gain, scale;
+        std::memcpy(&gain, e0.data() + 0x4C, sizeof gain), std::memcpy(&scale, e0.data() + 0x38, sizeof scale);
+        visual.set_brake_glow_gain(scale > 0 ? gain / scale : 0.0f);
+    }
+    const gt3r::race::SunParams& env = course_->env();
+    if (env.has_shadow) {
+        race::CarVisual::Shadow shadow;
+        shadow.on = true;
+        for (int k = 0; k < 3; ++k) shadow.rgb[k] = env.shadow_rgb[size_t(k)];
+        shadow.alpha = env.shadow_alpha, shadow.light_factor = env.shadow_f_lit;
+        const float el = -env.shadow_elev * kPi / 180, az = -env.shadow_az * kPi / 180;
+        shadow.shear = RVec{std::sin(az), 0, std::cos(az)} * (env.shadow_len * std::cos(el));
+        shadow.headlamps = night_ ? env.headlamp_pool : 0.0f;
+        visual.set_shadow(shadow);
+    }
+    visual.set_road(&course_->road());
+}
+
+void RaceWorld::add_visual_drivers(size_t car, race::CarVisual& visual) {
+    if (const race::DriverModels* models = visual.moving_driver())
+        for (size_t seat = 0; seat < visual.cockpits().size(); ++seat) {
+            Impl::MovingDriver driver;
+            driver.car = car, driver.visual = &visual, driver.cockpit = visual.cockpits()[seat], driver.co_driver = seat == 1;
+            driver.state.reset(driver.cockpit);
+            driver.figure = std::make_unique<race::DriverFigure>(*models);
+            impl_->drivers.push_back(std::move(driver));
+        }
+}
+
+size_t RaceWorld::append_car(const WorldEntry& entry, PreparedCar prepared) {
+    if (!session_ || !app_.disc() || !app_.db()) throw std::runtime_error("race world: cannot append a car without the GT4 simulation");
+    const sim::Program program = sim::Program::load(*app_.disc());
+    const size_t index = setup_.entries.size();
+    if (index >= gt3r::sim::exact::kMaxCars) throw std::runtime_error("race world: the car limit has been reached");
+    race::CarVisual* visual = install_visual(prepared);
+
+    sim::Entry sim_entry;
+    if (entry.equipment) sim_entry.equipment = *entry.equipment;
+    else if (!sim::stock_car(*app_.db(), program, entry.label, sim_entry.equipment)) throw FormatError("No parts for " + entry.label + ".");
+    sim_entry.condition = entry.condition;
+    sim_entry.grid_place = entry.grid_place;
+    sim_entry.automatic = entry.automatic, sim_entry.pedal_style = entry.pedal_style;
+    sim_entry.asm_on = entry.asm_on, sim_entry.tcs_on = entry.tcs_on, sim_entry.wheel_aid = entry.wheel_aid;
+    sim_entry.driver = entry.driver;
+    sim_entry.control = entry.remote ? 0 : index == 0 ? 1 : 2;
+    sim_entry.fuel = setup_.event_row.size() > 0x43 && (setup_.event_row[0x43] != 0 || race::row_time_limit_ms(setup_.event_row) > 0) &&
+                     setup_.conductor == race::Conductor::Other && !setup_.pace.solo && race::course_start(*app_.db(), setup_.course).fuel && setup_.lan_fuel;
+
+    setup_.entries.push_back(entry);
+    entries_.push_back(sim_entry);
+    starts_.push_back({});
+    const size_t built = session_->append_car(*app_.db(), program, sim_entry);
+    if (built != index) throw std::runtime_error("race world: simulation appended a car at the wrong index");
+    if (field_) {
+        field_->append_car(*session_, index, entry.remote, program);
+        session_->set_driver_aids(index, field_->params(index).aids, field_->params(index).grip);
+    }
+    if (pits_) pits_->append_car(std::max(entry.grid_place, 0));
+
+    car_visuals_.push_back(visual);
+    add_visual_drivers(index, *visual);
+    impl_->motions.push_back(visual->make_motion());
+    names_.push_back(prepared.name.empty() ? entry.label : prepared.name);
+    short_names_.push_back(prepared.short_name.empty() ? names_.back() : prepared.short_name);
+    race::PitScene::CarSizes sizes;
+    sizes.tire_width[0] = prepared.pit_sizes[0], sizes.tire_width[1] = prepared.pit_sizes[1];
+    sizes.tire_radius[0] = prepared.pit_sizes[2], sizes.tire_radius[1] = prepared.pit_sizes[3];
+    sizes.width = prepared.pit_sizes[4], sizes.front = prepared.pit_sizes[5], sizes.rear = prepared.pit_sizes[6];
+    impl_->pit_sizes.push_back(sizes);
+    if (impl_->pit_scene) impl_->pit_scene->set_car(index, sizes);
+    impl_->brake_ramps.resize(index + 1, 0.0f);
+    impl_->lights.resize(index + 1);
+    alpha_.resize(index + 1, 1.0f);
+    pit_asked_.resize(index + 1, 0);
+    pace_kmh_.resize(index + 1, 0.0f);
+    taken_.resize(index + 1);
+    ended_.resize(index + 1, false);
+    choices_.resize(index + 1);
+    commands_.resize(index + 1);
+    if (impl_->sound && !impl_->sound->add_car(*app_.db(), entry.label, entry.equipment ? &*entry.equipment : nullptr))
+        LOG_WARN("Drive: no engine sound for %s", entry.label.c_str());
+    return index;
+}
+
+void RaceWorld::replace_car(size_t car, const WorldEntry& entry, PreparedCar prepared) {
+    if (!session_ || car >= setup_.entries.size() || car >= entries_.size() || !app_.disc() || !app_.db())
+        throw std::runtime_error("race world: cannot replace this car");
+    const sim::Program program = sim::Program::load(*app_.disc());
+    race::CarVisual* visual = install_visual(prepared);
+    sim::Entry sim_entry;
+    if (entry.equipment) sim_entry.equipment = *entry.equipment;
+    else if (!sim::stock_car(*app_.db(), program, entry.label, sim_entry.equipment)) throw FormatError("No parts for " + entry.label + ".");
+    sim_entry.condition = entry.condition;
+    sim_entry.grid_place = entry.grid_place;
+    sim_entry.automatic = entry.automatic, sim_entry.pedal_style = entry.pedal_style;
+    sim_entry.asm_on = entry.asm_on, sim_entry.tcs_on = entry.tcs_on, sim_entry.wheel_aid = entry.wheel_aid;
+    sim_entry.driver = entry.driver;
+    sim_entry.control = players_car(car) ? 0 : car == 0 ? 1 : 2;
+    sim_entry.fuel = setup_.event_row.size() > 0x43 && (setup_.event_row[0x43] != 0 || race::row_time_limit_ms(setup_.event_row) > 0) &&
+                     setup_.conductor == race::Conductor::Other && !setup_.pace.solo && race::course_start(*app_.db(), setup_.course).fuel && setup_.lan_fuel;
+
+    setup_.entries[car] = entry;
+    entries_[car] = sim_entry;
+    session_->replace_car(car, *app_.db(), program, sim_entry);
+    if (field_) {
+        field_->replace_car(*session_, car, entry.remote, program);
+        session_->set_driver_aids(car, field_->params(car).aids, field_->params(car).grip);
+    }
+    if (pits_) pits_->replace_car(car);
+
+    car_visuals_[car] = visual;
+    impl_->motions[car] = visual->make_motion();
+    std::erase_if(impl_->drivers, [car](const Impl::MovingDriver& driver) { return driver.car == car; });
+    add_visual_drivers(car, *visual);
+    names_[car] = prepared.name.empty() ? entry.label : prepared.name;
+    short_names_[car] = prepared.short_name.empty() ? names_[car] : prepared.short_name;
+    race::PitScene::CarSizes sizes;
+    sizes.tire_width[0] = prepared.pit_sizes[0], sizes.tire_width[1] = prepared.pit_sizes[1];
+    sizes.tire_radius[0] = prepared.pit_sizes[2], sizes.tire_radius[1] = prepared.pit_sizes[3];
+    sizes.width = prepared.pit_sizes[4], sizes.front = prepared.pit_sizes[5], sizes.rear = prepared.pit_sizes[6];
+    impl_->pit_sizes[car] = sizes;
+    if (impl_->pit_scene) impl_->pit_scene->set_car(car, sizes);
+    if (car < impl_->brake_ramps.size()) impl_->brake_ramps[car] = 0;
+    if (car < impl_->lights.size()) impl_->lights[car] = {};
+    if (impl_->sound && !impl_->sound->replace_car(car, *app_.db(), entry.label, entry.equipment ? &*entry.equipment : nullptr))
+        LOG_WARN("Drive: no engine sound for %s", entry.label.c_str());
+    if (car == 0) {
+        try {
+            player_ps_ = sim::spec_figures(session_->spec(0)).ps;
+        } catch (const std::exception&) {
+            player_ps_ = 0;
+        }
+    }
+}
+
+void RaceWorld::refresh_driver(size_t car) {
+    if (!field_ || !session_ || !app_.disc() || car >= session_->cars().size()) return;
+    const sim::Program program = sim::Program::load(*app_.disc());
+    field_->replace_car(*session_, car, setup_.entries[car].remote, program);
+    session_->set_driver_aids(car, field_->params(car).aids, field_->params(car).grip);
+}
 
 // The cars move by the simulation; the stand-in serves when it cannot be set up for this disc,
 // course or car (and when asked for).

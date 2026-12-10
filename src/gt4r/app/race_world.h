@@ -131,11 +131,23 @@ struct WorldRecord;
 
 class RaceWorld {
 public:
+    struct PreparedCar {
+        std::string key, label, name, short_name;
+        // tire width[0..1], tire radius[2..3], body width/front/rear[4..6]
+        std::array<float, 7> pit_sizes{};
+        std::future<std::unique_ptr<race::CarVisual>> visual;
+    };
     // The B-spec driver's book and the course's marks the next run's driver starts from (a run again in the same sequence).
     void set_bspec_book(const std::array<u16, 3 * 64>& book, const std::array<u8, 8>& marks);
     // Throws FormatError (no such course, a car without a race model).
     RaceWorld(App& app, const WorldSetup& setup);
     ~RaceWorld();
+    // Prepare a car's model on a worker; append or replace it only at a simulation-step boundary.
+    PreparedCar prepare_car(const WorldEntry& entry, size_t car_index) const;
+    void complete_car_preparation(PreparedCar& prepared);
+    size_t append_car(const WorldEntry& entry, PreparedCar prepared);
+    void replace_car(size_t car, const WorldEntry& entry, PreparedCar prepared);
+    void refresh_driver(size_t car);
 
     // The cars back on their start places, at rest; the course's animations from their start. A record playing back ends.
     void restart();
@@ -629,6 +641,9 @@ private:
     void draw_view(Ui& ui, gt3r::render::View3D& view3d, const SDL_FRect& rect, std::span<const race::CarState> cars, const race::ViewPose& pose,
                    const gt3r::render::Mat4& proj, const gt3r::render::Frustum& frustum, const Scene& scene);
     void build_simulation();
+    race::CarVisual* install_visual(PreparedCar& prepared);
+    void configure_visual(race::CarVisual& visual) const;
+    void add_visual_drivers(size_t car, race::CarVisual& visual);
     void arm_bspec(const sim::Program& program);
 
     App& app_;

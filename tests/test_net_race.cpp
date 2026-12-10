@@ -55,6 +55,48 @@ Run run(World& w, std::span<const std::string> labels, const Link& link, int sec
 
 } // namespace
 
+TEST(net_sim_append_replace_car) {
+    Disc* disc = gt4_disc();
+    if (!disc) SKIP("needs the Gran Turismo 4 disc (GT4R_DISC)");
+    World w(*disc, "tsukuba");
+    const std::vector<std::string> labels{"nsx_r_02", "r34_gtr_v2_nur_02"};
+    std::vector<sim::Entry> entries = w.entries(labels);
+    entries[0].start_speed = 12.0f; // replacement must reset speed rather than carry it over
+    auto session = w.session(entries);
+    const race::CarState before = session->cars()[0];
+
+    const std::string added_label = "ka_01";
+    std::vector<sim::Entry> added = w.entries(std::span<const std::string>(&added_label, 1));
+    added[0].grid_place = 2;
+    const size_t index = session->append_car(w.db, w.program, added[0]);
+    CHECK(index == 2 && session->cars().size() == 3 && session->car_storage_consistent());
+    CHECK(session->cars()[0].position.x == before.position.x && session->cars()[0].position.y == before.position.y &&
+          session->cars()[0].position.z == before.position.z);
+    CHECK(session->cars()[0].velocity.x == before.velocity.x && session->cars()[0].velocity.y == before.velocity.y &&
+          session->cars()[0].velocity.z == before.velocity.z);
+
+    std::vector<sim::Entry> all = entries;
+    all.push_back(added[0]);
+    auto reference = w.session(all);
+    CHECK(session->params(index).bytes == reference->params(index).bytes);
+
+    const auto position = session->record(0).pos;
+    const auto heading = session->record(0).heading;
+    sim::Entry replacement = added[0];
+    replacement.grid_place = 0;
+    std::array<u8, 0x20> condition{};
+    condition[0] = 0x34, condition[0x14] = 1;
+    replacement.condition = condition;
+    session->replace_car(0, w.db, w.program, replacement);
+    CHECK(session->car_storage_consistent());
+    CHECK(session->record(0).pos.x == position.x && session->record(0).pos.y == position.y && session->record(0).pos.z == position.z);
+    CHECK(session->record(0).heading == heading);
+    CHECK(std::fabs(session->cars()[0].speed) < 1e-4f);
+    CHECK(session->condition(0) == condition);
+    auto replacement_reference = w.session(std::span<const sim::Entry>(&replacement, 1));
+    CHECK(session->params(0).bytes == replacement_reference->params(0).bytes);
+}
+
 // The remote car against its owner's, at several delays and losses (GT4R_NET_TABLE=1: every one of the specification's table).
 TEST(net_race_remote_car_error) {
     Disc* disc = gt4_disc();

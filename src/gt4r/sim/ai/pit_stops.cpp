@@ -54,6 +54,30 @@ PitStops::PitStops(const Field& field, const Program& program, size_t cars, PitH
         for (size_t i = 0; i < cars; ++i) cars_[i].hold = hooks_.start_hold(i);
 }
 
+void PitStops::append_car(int box_place) {
+    cars_.emplace_back();
+    last_d_.emplace_back();
+    last_lap_.push_back(0);
+    stops_.push_back(0);
+    lap_state_.push_back(0);
+    records_.emplace_back();
+    default_choice_.push_back(false);
+    pending_.emplace_back();
+    took_default_.push_back(false);
+    recorded_.push_back(false);
+    race_.box_places.push_back(box_place);
+}
+
+void PitStops::replace_car(size_t car) {
+    if (car >= cars_.size()) return;
+    cars_[car] = PitCar{};
+    last_d_[car] = F();
+    last_lap_[car] = stops_[car] = lap_state_[car] = 0;
+    records_[car] = {};
+    default_choice_[car] = took_default_[car] = recorded_[car] = false;
+    pending_[car].reset();
+}
+
 void PitStops::before(const Field& field, std::span<race::CarInput> inputs) {
     (void)field;
     for (size_t i = 0; i < cars_.size() && i < inputs.size(); ++i) {

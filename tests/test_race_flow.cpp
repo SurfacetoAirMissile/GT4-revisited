@@ -157,6 +157,27 @@ TEST(race_flow_free_roam) {
     CHECK(ended.player_finished() && ended.setup().laps == 3);
 }
 
+TEST(race_flow_append_replace_car) {
+    race::FlowSetup setup;
+    setup.free_roam = true, setup.lap_length = kLap;
+    std::vector<race::CarState> cars(2);
+    cars[0].course_v = 100, cars[1].course_v = 200;
+    race::RaceFlow flow;
+    flow.begin(setup, cars);
+
+    cars.push_back({});
+    cars[2].course_v = 150;
+    CHECK(flow.append_car(cars) == 2);
+    CHECK(flow.car_count() == 3 && flow.order() == std::vector<size_t>({1, 2, 0}));
+    const int crossings = flow.car(2).counter;
+    cars[2].course_v = 850;
+    flow.replace_car(2, cars[2], cars);
+    CHECK(flow.car(2).counter == crossings && flow.car(2).prev_v == 850);
+    cars[2].course_v = 870;
+    flow.step(cars);
+    CHECK(flow.car(2).counter == crossings);
+}
+
 TEST(race_flow_rebase_after_relocation) {
     Field f({0.0f}, 0);
     f.cars[0].course_v = 990;

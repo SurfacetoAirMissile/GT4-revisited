@@ -57,7 +57,6 @@ public:
     void mark_respawned();
     // What changed our car outside its state in the step that ends at `clock` (a pit stop: net/car_service.h; each step's hold
     // counter too), given before after_step: sent with our car-info block when there is something new.
-    void service(const ServiceEvent& e) { service_.add(e); }
     const ServiceLog& service_log() const { return service_; }
     // The pit stop's tire change on the other cars' predictions (NetField::set_tire_change), kept for a race set up anew.
     void set_tire_change(std::function<void(sim::Session& solo, RemoteCar& car)> make);
@@ -94,6 +93,9 @@ public:
 
     bool over() const { return phase_ == Phase::Over; }
     bool lost() const { return lost_; }                  // the connection is gone: our car races on alone
+    bool joined_in_progress() const { return joined_in_progress_; }
+    s64 clock_base() const { return clock_base_; }       // this machine's local race clock's offset into the room clock
+    s64 room_clock(s64 local_clock) const { return clock_base_ + local_clock; }
     const std::string& ended_why() const { return why_; } // "" when the race ended as races do
     // What to tell the player ("Anna left the race"), oldest first. `key` is the same for the same news (a warning: its
     // player and kind, whoever saw it); `by` is who saw a warning ("" for other news).
@@ -103,6 +105,10 @@ public:
     std::vector<Message> take_messages() { return std::exchange(messages_, {}); }
     // Events the race has no use for (the lobby's).
     std::optional<gt3r::net::Event> next_event();
+    // Apply a seat or car-record change after the app has appended/replaced the corresponding world car.
+    size_t append_seat(const RaceCar& car, s64 clock);
+    void replace_seat(size_t world_car, const RaceCar& car, s64 clock);
+    void service(ServiceEvent event);
 
     u32 states_sent() const { return states_sent_; }
 
@@ -120,6 +126,8 @@ private:
     std::vector<Standing> standing_;
     Phase phase_ = Phase::Loading;
     bool loaded_sent_ = false, go_sent_ = false, lost_ = false, finish_sent_ = false, retired_ = false;
+    bool joined_in_progress_ = false;
+    s64 clock_base_ = 0;
     double start_at_ = 0; // our clock (net::Session::now) at the countdown's first step
     long long steps_done_ = 0;
     gt3r::race::FixedStep pace_{60.0};

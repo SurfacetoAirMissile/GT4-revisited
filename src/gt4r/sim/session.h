@@ -104,6 +104,14 @@ public:
     Session(db::SpecDb& db, const Program& program, std::shared_ptr<const course::Runway> road, std::span<const Entry> entries,
             std::optional<CourseRow> course = {}, const Options* options = nullptr);
     ~Session() override;
+    // Add or replace one GT4 car in a running session. Replacement resets the built car state but keeps its current position and
+    // heading; the new entry supplies its condition block. The car's published pose is refreshed before the next step.
+    size_t append_car(db::SpecDb& db, const Program& program, const Entry& entry);
+    void replace_car(size_t car, db::SpecDb& db, const Program& program, const Entry& entry);
+    bool car_storage_consistent() const {
+        return cars_.size() == car_data_.size() && cars_.size() == bodies_.size() && cars_.size() == body_cars_.size() &&
+               cars_.size() == states_.size();
+    }
     // A session on a disc's course ("tsukuba": the file crs/tsukuba) with cars as sold, by their labels
     // ("nsx_r_02"), in grid order. Throws std::runtime_error (no such course or car, or as the constructor).
     static std::unique_ptr<Session> open(Disc& disc, const std::string& course, std::span<const std::string> cars);
@@ -436,6 +444,7 @@ private:
     void place(size_t i, const course::Runway::Place& at, bool by_front = true, s32 hint = -1, const gt3r::ee::F* line_heading = nullptr);
     void setup(size_t i, const course::Runway::Place& at, int kind, float speed, bool fuel, const Entry::LineStart* line, gt3r::s8 control, u8 driver,
                const std::function<bool(gt3r::ee::F)>& open_throttle);
+    void rebuild_collision();
     rules::PoseHooks pose_hooks();
     void ground_contact(gt3r::sim::exact::Car& c, Extra& x);
     void chassis(size_t i);
@@ -444,6 +453,8 @@ private:
     void publish(size_t i);
 
     std::shared_ptr<const course::Runway> road_;
+    std::optional<CourseRow> course_;
+    Options build_options_;
     std::shared_ptr<RoadGround> ground_;
     std::unique_ptr<gt3r::sim::exact::CourseGround> course_ground_; // (Prologue's road: the program's query on its GTRW)
     std::unique_ptr<gt3r::sim::exact::CourseQuery> course_query_;   // (and its single-point queries: the set-up's ground 0x3881F8, the progress 0x388198)

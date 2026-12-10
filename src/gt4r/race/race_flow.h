@@ -149,6 +149,10 @@ public:
     RaceFlow() = default;
     RaceFlow(const FlowSetup& setup, std::span<const CarState> cars) { begin(setup, cars); }
     void begin(const FlowSetup& setup, std::span<const CarState> cars);
+    // A car entered the running race. Its course position starts the record at the current running-order crossing.
+    size_t append_car(std::span<const CarState> cars);
+    // A car's model was replaced in place. Keep its crossings and timing, but make its new position the next baseline.
+    void replace_car(size_t car, const CarState& state, std::span<const CarState> cars);
     // A car was deliberately put somewhere else (a free-roam reset or teleport): make its next step start
     // from that course distance without counting the move as a line crossing or carrying a reverse crossing forward.
     void rebase(size_t car, float course_v);

@@ -29,6 +29,9 @@ public:
     // `cars`: the race's cars in the session's order, ours (`ours`) among them; the others become posed cars of the session, which
     // lives longer than this.
     NetField(sim::Session& race, std::vector<CarInfo> cars, size_t ours = 0);
+    size_t append_car(CarInfo info, s64 joined_clock);
+    void replace_car(size_t car, CarInfo info, s64 clock, u32 ignore_through_tick = 0);
+    void set_ours_joined_clock(s64 clock);
 
     // Before a step: every other car posed for its end (`clock`: the race's clock at the step's start). After it, at its end.
     void before_step(s64 clock);
@@ -103,6 +106,8 @@ private:
         const char* why = "";
         s64 contact = -1 << 30; // the race's clock at our last contact with it
         s64 reported = -1 << 30; // and at the last one another machine reported of it
+        s64 joined_clock = 0;    // the room clock this player joined or changed car
+        u32 ignore_through_tick = 0; // snapshots already in flight from the previous car
     };
     void update_ghosts(s64 clock);
     void apply_hits(s64 clock);
@@ -113,6 +118,7 @@ private:
     };
     std::vector<Waiting> waiting_;
     bool collisions_ = true;
+    std::function<void(sim::Session& solo, RemoteCar& car)> tire_change_;
     bool placed_ = false;       // our car's place and velocity after its last state
     Vec3 place_{}, velocity_{};
     int respawn_ = 0;           // states left that say our car was put somewhere (out of its pit box)
