@@ -334,6 +334,59 @@ TEST(recent_race_equipment_and_lap_average) {
     CHECK(!recent_race_data::average_lap_ms(180000, 0));
 }
 
+TEST(live_publishers_upload_history_is_independent_of_snapshots) {
+    const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / ("gt4r-upload-history-" + std::to_string(unique));
+    LivePublishers publishers;
+    publishers.configure(root.string() + "/", false, true);
+    CHECK(!publishers.enabled());
+    CHECK(publishers.recent_history_enabled());
+
+    gt3r::json::Value record = gt3r::json::Value::empty_object();
+    record.set("event_kind", gt3r::json::Value::of_string("single_race"));
+    const auto number = publishers.publish_recent_race(std::move(record), false);
+    CHECK(number == std::optional<std::uint64_t>(1));
+    CHECK(publishers.recent_race_count_after(0) == 0);
+
+    std::uint64_t highest = 0;
+    CHECK(publishers.recent_races_after(0, highest).empty());
+    gt3r::json::Value finished = gt3r::json::Value::empty_object();
+    finished.set("event_kind", gt3r::json::Value::of_string("single_race"));
+    CHECK(publishers.update_recent_race(*number, std::move(finished), true));
+    std::vector<gt3r::json::Value> pending = publishers.recent_races_after(0, highest);
+    CHECK(pending.size() == 1);
+    CHECK(highest == 1);
+    CHECK(pending[0]["finalized"].boolean());
+    CHECK(!std::filesystem::exists(root / "publishers" / "race.json"));
+
+    publishers.set_recent_history_enabled(false);
+    gt3r::json::Value disabled = gt3r::json::Value::empty_object();
+    CHECK(!publishers.publish_recent_race(std::move(disabled)));
+    CHECK(std::filesystem::exists(root / "publishers" / "recent-races.json"));
+    std::filesystem::remove_all(root);
+}
+
+TEST(live_publishers_recover_open_upload_entry_after_restart) {
+    const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / ("gt4r-upload-recovery-" + std::to_string(unique));
+    {
+        LivePublishers publishers;
+        publishers.configure(root.string() + "/", false, true);
+        gt3r::json::Value record = gt3r::json::Value::empty_object();
+        record.set("event_kind", gt3r::json::Value::of_string("online_battle"));
+        CHECK(publishers.publish_recent_race(std::move(record), false) == std::optional<std::uint64_t>(1));
+    }
+    LivePublishers restarted;
+    restarted.configure(root.string() + "/", false, true);
+    std::uint64_t highest = 0;
+    const std::vector<gt3r::json::Value> pending = restarted.recent_races_after(0, highest);
+    CHECK(pending.size() == 1);
+    CHECK(highest == 1);
+    CHECK(pending[0]["finalized"].boolean());
+    CHECK(read_text(restarted.directory() + "recent-races.json").find("\"finalized\":true") != std::string::npos);
+    std::filesystem::remove_all(root);
+}
+
 TEST(live_publishers_are_opt_in) {
     const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
     const std::filesystem::path root = std::filesystem::temp_directory_path() / ("gt4r-publishers-opt-in-" + std::to_string(unique));

@@ -31,8 +31,9 @@ is too old, and the disc's volume in the log.
 ## Principles (the shared engine's, kept here)
 
 - **No game data in the repository.** Files are read from the user's image on demand. Game data
-  is written out only when the user asks: `gt4tool extract` exports disc files, and the optional
-  live publishers write current menu and race snapshots ([PUBLISHERS.md](PUBLISHERS.md)).
+  is written out only when the user asks: `gt4tool extract` exports disc files; optional live
+  publishers write local menu and race snapshots, and the race-history setting can send finished
+  runs to the IP the player enters ([PUBLISHERS.md](PUBLISHERS.md)).
 - **Everything through the file layer** (`gt3r::Vfs`), so a mod can replace any file.
 - **Decode through hardware models where the data depends on them** (textures through
   `GsMemory`).

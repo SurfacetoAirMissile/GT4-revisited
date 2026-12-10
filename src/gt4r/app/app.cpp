@@ -8,6 +8,8 @@
 
 #include "gt4r/input/player_controls.h"
 #include "gt4r/menu/program_tables.h"
+#include "gt4r/net/identity.h"
+#include "gt4r/net/race_upload.h"
 
 #include "app/button_prompts.h"
 #include "app/online_lobby.h"
@@ -26,12 +28,15 @@
 #include "gt4r_version.h"
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <functional>
+#include <random>
 
 #if defined(__APPLE__)
 #include <dlfcn.h>
@@ -75,6 +80,38 @@ const SDL_DialogFileFilter kDiscFilters[] = {
 
 void SDLCALL on_dialog(void* user, const char* const* files, int) {
     if (files && files[0]) static_cast<App*>(user)->request_disc(files[0]);
+}
+
+std::string new_upload_client_id() {
+    std::array<unsigned char, 16> bytes{};
+    try {
+        std::random_device random;
+        for (unsigned char& byte : bytes) byte = static_cast<unsigned char>(random());
+    } catch (...) {
+        std::mt19937_64 random(std::uint64_t(SDL_GetPerformanceCounter()) ^ std::uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()));
+        for (size_t i = 0; i < bytes.size(); i += 8) {
+            const std::uint64_t value = random();
+            for (size_t j = 0; j < 8; ++j) bytes[i + j] = static_cast<unsigned char>(value >> (j * 8));
+        }
+    }
+    bytes[6] = static_cast<unsigned char>((bytes[6] & 0x0F) | 0x40); // UUID version 4
+    bytes[8] = static_cast<unsigned char>((bytes[8] & 0x3F) | 0x80);
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string id;
+    id.reserve(36);
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) id += '-';
+        id += hex[bytes[i] >> 4];
+        id += hex[bytes[i] & 15];
+    }
+    return id;
+}
+
+std::uint64_t upload_acknowledged_through(const gt3r::IniDocument& config) {
+    const std::string value = config.get("publishers", "upload_acknowledged_through").value_or("0");
+    std::uint64_t number = 0;
+    const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
+    return parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size() ? number : 0;
 }
 
 // The process's resident memory in bytes (0 where it is not read).
@@ -231,7 +268,21 @@ bool App::init(int argc, char** argv) {
     SDL_CreateDirectory(mods_dir().c_str());
     config_path_ = data_dir_ + "config.ini";
     if (auto cfg = gt3r::IniDocument::load(config_path_)) config_ = std::move(*cfg);
-    publishers_.configure(data_dir_, publishers_enabled());
+    const std::string configured_upload_server = race_upload_server();
+    publishers_.configure(data_dir_, publishers_enabled(), !configured_upload_server.empty());
+    if (config_.get("publishers", "upload_ack_server").value_or("") != configured_upload_server) {
+        config_.set("publishers", "upload_ack_server", configured_upload_server);
+        config_.set("publishers", "upload_acknowledged_through", "0");
+        save_config();
+    }
+    if (!configured_upload_server.empty() && upload_acknowledged_through(config_) > publishers_.recent_race_count()) {
+        // The local history file may have been cleared or recovered from corruption. Its race
+        // sequence has restarted, so an older upload marker must not suppress new entries.
+        config_.set("publishers", "upload_acknowledged_through", "0");
+        save_config();
+    }
+    if (!configured_upload_server.empty()) ensure_race_upload_client_id();
+    race_upload_retry_at_ = std::chrono::steady_clock::now();
     // iOS: the disc images and folders picked in the Files app's picker are readable again (their bookmarks), and those of the
     // app's own folder from an earlier install are found in this one's (the engine's platform/ios_files.h). Elsewhere nothing.
     {
@@ -500,6 +551,100 @@ void App::set_publishers_enabled(bool enabled) {
     save_config();
 }
 
+bool App::set_race_upload_server(std::string server, std::string* error) {
+    server = std::string(gt3r::trim(server));
+    if (!server.empty()) {
+        net::RaceUploadTarget target;
+        if (!net::parse_race_upload_target(server, target, error)) return false;
+    }
+    const std::string previous = race_upload_server();
+    if (server == previous) return true;
+
+    config_.set("publishers", "upload_server", server);
+    config_.set("publishers", "upload_ack_server", server);
+    config_.set("publishers", "upload_acknowledged_through", "0");
+    publishers_.set_recent_history_enabled(!server.empty());
+    race_upload_error_.clear();
+    race_upload_backoff_ = std::chrono::seconds(60);
+    race_upload_retry_at_ = std::chrono::steady_clock::now();
+    if (!server.empty()) ensure_race_upload_client_id();
+    save_config();
+    return true;
+}
+
+void App::ensure_race_upload_client_id() {
+    if (!config_.get("publishers", "upload_client_id").value_or("").empty()) return;
+    config_.set("publishers", "upload_client_id", new_upload_client_id());
+    save_config();
+}
+
+std::string App::race_upload_status() const {
+    const std::string server = race_upload_server();
+    if (server.empty()) return "Off";
+    const size_t waiting = publishers_.recent_race_count_after(upload_acknowledged_through(config_));
+    if (race_history_upload_.busy()) return "Sending " + std::to_string(race_upload_batch_count_) + (race_upload_batch_count_ == 1 ? " race" : " races");
+    if (!race_upload_error_.empty()) return std::to_string(waiting) + (waiting == 1 ? " race waiting; retrying" : " races waiting; retrying");
+    if (waiting) return std::to_string(waiting) + (waiting == 1 ? " race waiting" : " races waiting");
+    return "Up to date";
+}
+
+void App::poll_race_upload() {
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    if (std::optional<RaceHistoryUpload::Result> result = race_history_upload_.take()) {
+        const std::string current_server = race_upload_server();
+        if (result->server != current_server) {
+            race_upload_retry_at_ = now;
+        } else if (result->accepted) {
+            const std::uint64_t acknowledged = std::max(upload_acknowledged_through(config_), result->highest_race);
+            config_.set("publishers", "upload_ack_server", current_server);
+            config_.set("publishers", "upload_acknowledged_through", std::to_string(acknowledged));
+            save_config();
+            race_upload_error_.clear();
+            race_upload_backoff_ = std::chrono::seconds(60);
+            race_upload_retry_at_ = now;
+            LOG_INFO("Race history upload: server accepted %zu races through race %llu", result->race_count,
+                     static_cast<unsigned long long>(result->highest_race));
+        } else {
+            race_upload_error_ = result->error;
+            LOG_WARN("Race history upload to %s failed: %s", result->server.c_str(), result->error.c_str());
+            race_upload_retry_at_ = now + race_upload_backoff_;
+            race_upload_backoff_ = std::min(race_upload_backoff_ * 2, std::chrono::seconds(15 * 60));
+        }
+    }
+
+    const std::string server = race_upload_server();
+    if (server.empty() || race_history_upload_.busy() || now < race_upload_retry_at_) return;
+
+    net::RaceUploadTarget target;
+    if (!net::parse_race_upload_target(server, target, &race_upload_error_)) {
+        race_upload_retry_at_ = now + std::chrono::seconds(15 * 60);
+        return;
+    }
+    ensure_race_upload_client_id();
+
+    std::uint64_t highest = upload_acknowledged_through(config_);
+    std::vector<gt3r::json::Value> races = publishers_.recent_races_after(highest, highest);
+    if (races.empty()) return;
+
+    gt3r::json::Value client = gt3r::json::Value::empty_object();
+    client.set("id", gt3r::json::Value::of_string(config_.get("publishers", "upload_client_id").value_or("")));
+    client.set("player_name", gt3r::json::Value::of_string(net::online_name(config_.get("online", "name"))));
+    client.set("game_version", gt3r::json::Value::of_string(GT4R_VERSION));
+    gt3r::json::Value batch = gt3r::json::Value::empty_object();
+    batch.set("schema", gt3r::json::Value::of_string("gt4r.race-upload.v1"));
+    batch.set("client", std::move(client));
+    gt3r::json::Value entries;
+    for (gt3r::json::Value& race : races) entries.push(std::move(race));
+    batch.set("races", std::move(entries));
+
+    race_upload_batch_count_ = races.size();
+    race_upload_error_.clear();
+    if (!race_history_upload_.start(server, batch.dump(), highest, races.size())) {
+        race_upload_error_ = "upload worker is busy";
+        race_upload_retry_at_ = now + std::chrono::seconds(60);
+    }
+}
+
 void App::show_open_dialog() {
     if (scripted_) { // (no window over whoever is at the machine: GT4R_DIALOG is the answer)
         if (const char* path = SDL_getenv("GT4R_DIALOG")) request_disc(path);
@@ -709,6 +854,7 @@ SDL_AppResult App::iterate() {
 
     apply_screen_changes();
     updates().poll(*this);
+    poll_race_upload();
     music_.poll();
     // (the song a run ended on, for the next run's [music] next_race = same, and the next start's)
     if (const std::string last = music_.last_song().text(); !last.empty() && last != config_.get("music", "race_song").value_or("")) {
@@ -1020,6 +1166,7 @@ void App::shutdown() {
     recorder_.reset(); // (the video and its sound closed)
     screens_.clear(); // (screens stop their streams before the audio and the disc go)
     pending_.clear();
+    race_history_upload_.shutdown();
     publishers_.shutdown();
     course_ahead_.forget();
     music_.library().cancel(); // (a scan's and the measuring's threads)

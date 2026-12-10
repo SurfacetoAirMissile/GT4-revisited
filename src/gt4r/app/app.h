@@ -11,6 +11,7 @@
 #include "gt4r/app/performance_hint.h"
 #include "gt4r/app/pipeline_warm.h"
 #include "gt4r/app/live_publishers.h"
+#include "gt4r/app/race_history_upload.h"
 #include "gt4r/video/video_recorder.h"
 #include "gt4r/audio/app_sound.h"
 #include "gt4r/audio/your_music.h"
@@ -32,6 +33,7 @@
 #include <SDL3/SDL.h>
 
 #include <functional>
+#include <chrono>
 #include <map>
 #include <memory>
 #include <optional>
@@ -258,6 +260,9 @@ public:
     void save_config();
     bool publishers_enabled() const { return config_.get("publishers", "enabled").value_or("off") == "on"; }
     void set_publishers_enabled(bool enabled);
+    std::string race_upload_server() const { return config_.get("publishers", "upload_server").value_or(""); }
+    bool set_race_upload_server(std::string server, std::string* error = nullptr);
+    std::string race_upload_status() const;
     LivePublishers& publishers() { return publishers_; }
     const MenuInput& menu() const { return menu_; }
     MenuInput& menu() { return menu_; } // (a page that types text suppresses the keys typed)
@@ -299,6 +304,8 @@ private:
     gt3r::PadState menu_pad_; // pad()
     gt3r::PadState scripted_keys(); // this frame's --keys press, none when the script is done
     void write_stats(double frame_ms);
+    void poll_race_upload();
+    void ensure_race_upload_client_id();
     // (app_settings.cpp)
     void layout_ui(bool game, bool view = false);
     void load_settings();
@@ -384,6 +391,11 @@ private:
     u32 mods_generation_ = 0;
     gt3r::IniDocument config_;
     LivePublishers publishers_;
+    RaceHistoryUpload race_history_upload_;
+    std::chrono::steady_clock::time_point race_upload_retry_at_{};
+    std::chrono::seconds race_upload_backoff_{60};
+    size_t race_upload_batch_count_ = 0;
+    std::string race_upload_error_;
     std::string data_dir_, config_path_;
     MenuInput menu_;
     std::vector<std::unique_ptr<Screen>> screens_, pending_;

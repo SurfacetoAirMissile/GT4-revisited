@@ -250,10 +250,12 @@ std::string LivePublishers::serialize_recent_races(const std::array<std::optiona
     return out.dump();
 }
 
-void LivePublishers::configure(std::string data_dir, bool enabled) {
+void LivePublishers::configure(std::string data_dir, bool enabled, bool recent_history_enabled) {
     if (!data_dir.empty() && data_dir.back() != '/' && data_dir.back() != '\\') data_dir.push_back('/');
     directory_ = data_dir + "publishers/";
     enabled_ = false;
+    upload_history_enabled_ = recent_history_enabled;
+    recent_history_enabled_ = false;
     sale_active_ = false;
     race_active_ = false;
     last_sale_key_.clear();
@@ -263,6 +265,7 @@ void LivePublishers::configure(std::string data_dir, bool enabled) {
     recent_loaded_ = false;
     recent_load_failed_ = false;
     if (enabled) set_enabled(true);
+    else set_recent_history_enabled(recent_history_enabled);
 }
 
 void LivePublishers::set_enabled(bool enabled) {
@@ -270,15 +273,24 @@ void LivePublishers::set_enabled(bool enabled) {
     if (!enabled) {
         write_inactive_snapshots();
         enabled_ = false;
+        recent_history_enabled_ = upload_history_enabled_;
         return;
     }
     load_recent_races();
     enabled_ = true;
+    recent_history_enabled_ = true;
     sale_active_ = false;
     race_active_ = false;
     last_sale_key_.clear();
     have_race_identity_ = false;
     write_inactive_snapshots();
+}
+
+void LivePublishers::set_recent_history_enabled(bool enabled) {
+    upload_history_enabled_ = enabled;
+    const bool should_enable = enabled_ || upload_history_enabled_;
+    if (should_enable && !recent_history_enabled_) load_recent_races();
+    recent_history_enabled_ = should_enable;
 }
 
 void LivePublishers::publish_sale_car(const std::optional<PublishedCar>& car) {
@@ -319,27 +331,64 @@ void LivePublishers::publish_race(const PublishedRace& race, bool force) {
     race_written_ = now;
 }
 
-std::optional<std::uint64_t> LivePublishers::publish_recent_race(gt3r::json::Value race) {
-    if (!enabled_ || recent_load_failed_ || !race.is_object()) return std::nullopt;
+std::optional<std::uint64_t> LivePublishers::publish_recent_race(gt3r::json::Value race, bool finalized) {
+    if (!recent_history_enabled_ || recent_load_failed_ || !race.is_object()) return std::nullopt;
     const std::uint64_t number = ++recent_total_;
     const size_t slot = size_t((number - 1) % recent_races_.size());
     race.set("race_number", gt3r::json::Value::of_number(double(number)));
     race.set("slot", gt3r::json::Value::of_number(double(slot)));
     race.set("finished_at_unix_ms", gt3r::json::Value::of_number(double(unix_ms())));
+    race.set("finalized", gt3r::json::Value::parse(finalized ? "true" : "false"));
     recent_races_[slot] = std::move(race);
     write_recent_races();
     return number;
 }
 
-bool LivePublishers::update_recent_race(std::uint64_t race_number, gt3r::json::Value race) {
-    if (!enabled_ || recent_load_failed_ || race_number == 0 || !race.is_object()) return false;
+bool LivePublishers::update_recent_race(std::uint64_t race_number, gt3r::json::Value race, bool finalized) {
+    if (!recent_history_enabled_ || recent_load_failed_ || race_number == 0 || !race.is_object()) return false;
     const size_t slot = size_t((race_number - 1) % recent_races_.size());
     if (!recent_races_[slot] || (*recent_races_[slot])["race_number"].number() != double(race_number)) return false;
     race.set("race_number", gt3r::json::Value::of_number(double(race_number)));
     race.set("slot", gt3r::json::Value::of_number(double(slot)));
     race.set("finished_at_unix_ms", (*recent_races_[slot])["finished_at_unix_ms"]);
+    race.set("finalized", gt3r::json::Value::parse(finalized ? "true" : "false"));
     recent_races_[slot] = std::move(race);
     return write_recent_races();
+}
+
+std::vector<gt3r::json::Value> LivePublishers::recent_races_after(std::uint64_t race_number, std::uint64_t& highest_number) const {
+    std::vector<std::pair<std::uint64_t, gt3r::json::Value>> ordered;
+    highest_number = race_number;
+    for (const std::optional<gt3r::json::Value>& race : recent_races_) {
+        if (!race) continue;
+        const double raw_number = (*race)["race_number"].number();
+        if (!std::isfinite(raw_number) || raw_number < 1 || raw_number > 9007199254740991.0) continue;
+        const std::uint64_t number = std::uint64_t(raw_number);
+        if (number <= race_number) continue;
+        // Entries written before the finalized flag was added are completed history and remain
+        // eligible for upload when a player first enters a server address.
+        if (!(*race)["finalized"].is_null() && !(*race)["finalized"].boolean()) continue;
+        ordered.emplace_back(number, *race);
+    }
+    std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<gt3r::json::Value> out;
+    out.reserve(ordered.size());
+    for (auto& [number, race] : ordered) {
+        highest_number = std::max(highest_number, number);
+        out.push_back(std::move(race));
+    }
+    return out;
+}
+
+size_t LivePublishers::recent_race_count_after(std::uint64_t race_number) const {
+    size_t count = 0;
+    for (const std::optional<gt3r::json::Value>& race : recent_races_) {
+        if (!race) continue;
+        const double raw_number = (*race)["race_number"].number();
+        if (!std::isfinite(raw_number) || raw_number < 1 || raw_number > 9007199254740991.0 || std::uint64_t(raw_number) <= race_number) continue;
+        if ((*race)["finalized"].is_null() || (*race)["finalized"].boolean()) ++count;
+    }
+    return count;
 }
 
 void LivePublishers::clear_sale_car() {
@@ -408,8 +457,17 @@ void LivePublishers::load_recent_races() {
             largest_number = std::max(largest_number, std::uint64_t(number));
         }
         if (largest_number > std::uint64_t(total)) throw std::runtime_error("invalid recent-races count");
+        bool recovered_open_race = false;
+        for (std::optional<gt3r::json::Value>& entry : loaded)
+            if (entry && !(*entry)["finalized"].is_null() && !(*entry)["finalized"].boolean()) {
+                // A race that was still receiving other entrants' results when the app stopped
+                // cannot be updated now; keep the player's saved finish eligible for upload.
+                entry->set("finalized", gt3r::json::Value::parse("true"));
+                recovered_open_race = true;
+            }
         recent_races_ = std::move(loaded);
         recent_total_ = std::uint64_t(total);
+        if (recovered_open_race) write_recent_races();
     } catch (const std::exception& e) {
         const std::string backup = path + ".bad." + std::to_string(unix_ms());
         if (!gt3r::host_rename(path, backup)) {

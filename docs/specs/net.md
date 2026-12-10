@@ -559,6 +559,18 @@ application's `logo` art asset (the app's icon). The clock is the session's. Scr
 also shows the session code as the lobby writes it ("Hosting · Code ABCD-2345"), for the host and for every player, so
 friends can join with it. Direct and LAN sessions have no code and show none.
 
+### Race history upload
+
+Settings > Disc & saves > This app > *Race history upload* opts in when the player enters a numeric IPv4 or IPv6 address.
+It posts `gt4r.race-upload.v1` JSON to `http://<address>:47650/api/races` (or the entered port) over TCP. It sends the
+finished runs already in the local 50-entry ring, then future finishes, with a persistent random client id, the configured
+online name, game version, and any other online players' names present in results. No login is used. Because the request is plain HTTP, the player should use a private
+network such as Tailscale for a server that is not meant to be public. The server accepts an entire batch with any 2xx
+response; otherwise the local acknowledgment does not move and the request is retried with backoff. The request can be
+repeated if a response is lost, so server-side de-duplication uses the client id, race number and finish timestamp.
+Removing the address stops sending and keeps the local history. GT4R makes outbound connections only; it does not open a
+listener. The full request and entry fields are in [PUBLISHERS.md](../PUBLISHERS.md).
+
 Joining from Discord: in an online battle through a relay server the status carries the session as a public party (its id
 from the session code; anyone with the code can join, so there is nothing to ask) with a join secret (the engine's
 `net::join_secret`: the code and the relay server). The profile has Discord's Join button, and friends can be invited from a

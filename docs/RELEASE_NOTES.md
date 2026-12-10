@@ -8,6 +8,7 @@ Online races by region, a Discord Join button, your own race cameras, the Chines
 - Online: Discord shows a Join button and invites for online battles, with an option to show the join code (Settings > Discord); `--host` and `--join <code>` start the game in an online session
 - Online: messages over a race are up 2.5 s, and the same warning from several players joins one line
 - Live data publishers: `recent-races.json` keeps the last 50 finished singleplayer, online, and local split-screen runs, including lap times, the car's as-raced upgrades and tuning, race-built BHP, and performance summaries
+- Race history upload: enter a server IP under Settings > Disc & saves > This app; the game sends existing and new finished races in the background, and retries when the server is offline
 - Your own race cameras: the camera editor (anchor, place, rotation, tilt, body roll, field of view, the HUD layout and mirror), Settings > Views > Your cameras to rename, reorder, import and export them, and in races and split-screen races after the built-in views
 - Race cameras: the places outside the wheels look in at the car (they faced away from it), and the replays' third ride-on camera is its own high chase view (it fell back to the in-car view)
 - The Chinese releases: Gran Turismo 4 Simplified Chinese (SCCS-60002) and Traditional Chinese (SCAJ-30007), and Prologue Traditional Chinese (SCAJ-20066) (thanks @gtpdz)

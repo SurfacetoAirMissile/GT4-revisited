@@ -154,7 +154,7 @@ public:
 
     void render(App& app, Ui& ui) override {
         if (naming_ && keys_.is_open()) {
-            page_header(app, ui, "SETTINGS", "The camera's name");
+            page_header(app, ui, "SETTINGS", upload_server_editing_ ? "Race history server" : "The camera's name");
             return keys_.draw(ui, typed_text_);
         }
         page_header(app, ui, "SETTINGS", "GT4 Revisited " GT4R_VERSION);
@@ -168,7 +168,7 @@ public:
         if (page_ == kMods && mod_.empty() && app.vfs() && app.vfs()->mods().empty())
             ui.text(30, 150, "No mods are installed.", colors::kDim);
         rows_.render(ui, {20, 48, 600, 17 * 16 + 1}, !on_tabs_);
-        if (naming_) ui.text(24, 327, Ui::elide("Type its name, then Enter: " + typed_text_ + "_", 590), colors::kAccent);
+        if (naming_) ui.text(24, 327, Ui::elide((upload_server_editing_ ? "Type the IP address, then Enter: " : "Type its name, then Enter: ") + typed_text_ + "_", 590), colors::kAccent);
         else if (!message_.empty()) ui.text(24, 327, Ui::elide(message_, 590), message_bad_ ? colors::kBad : colors::kGood);
         std::string hint = on_tabs_ ? std::string("{Left/Right}: page") : rows_.hint();
         hint += (hint.empty() ? "" : "  ") + std::string(on_tabs_ ? "" : "{L1} {R1}: page  ") + (mod_.empty() && !camera_page_ ? "{Triangle}: back" : "{Triangle}: the list");
@@ -601,7 +601,7 @@ private:
         };
         rows_.heading("Your cameras  >  " + c.name);
         rows_.action("Name", c.name, "type a new one", [this, c] {
-            naming_ = true, naming_started_ = false, naming_id_ = c.id, typed_text_ = c.name, typed_ = gt3r::TextKeyboard::Result::None;
+            naming_ = true, naming_started_ = false, upload_server_editing_ = false, naming_id_ = c.id, typed_text_ = c.name, typed_ = gt3r::TextKeyboard::Result::None;
             if (!Ui::prompts_keyboard()) keys_.open("Camera name", "OK", false);
         });
         rows_.choice("Status", {"Disabled", "Enabled"}, c.enabled ? 1 : 0, [cams, i, store](size_t v) {
@@ -696,6 +696,14 @@ private:
         keys_.close();
         if (window_) SDL_StopTextInput(window_), window_ = nullptr;
         std::string name(gt3r::trim(typed_text_));
+        if (upload_server_editing_) {
+            upload_server_editing_ = false;
+            if (r != gt3r::TextKeyboard::Result::Done) return;
+            std::string error;
+            if (!app.set_race_upload_server(std::move(name), &error)) say(error, true);
+            else say(app.race_upload_server().empty() ? "Race history uploads are off." : "Race history upload address saved.");
+            return;
+        }
         if (r != gt3r::TextKeyboard::Result::Done || name.empty()) return;
         std::vector<gt3r::race::CustomCamera> cams = gt3r::race::load_custom_cameras(app.config());
         for (gt3r::race::CustomCamera& c : cams)
@@ -764,6 +772,17 @@ private:
         });
         rows_.choice("Live data publishers", {"Off", "On"}, app.publishers_enabled(), [a](size_t i) { a->set_publishers_enabled(i == 1); });
         rows_.info("Publisher files", app.data_dir() + "publishers/used-car.json, race.json, and recent-races.json");
+        rows_.heading("Race history upload");
+        const std::string upload_server = app.race_upload_server();
+        rows_.action("Server IP", upload_server.empty() ? "Off" : upload_server, upload_server.empty() ? "enter an address" : "change the address", [this, upload_server] {
+            naming_ = true, naming_started_ = false, upload_server_editing_ = true, typed_text_ = upload_server, typed_ = gt3r::TextKeyboard::Result::None;
+            if (!Ui::prompts_keyboard()) keys_.open("Race history server", "Use address", false, gt3r::TextKeyboard::Layout::Text);
+        });
+        if (!upload_server.empty()) rows_.action("Stop uploading", "keeps the local race history", "turn off", [a] { a->set_race_upload_server(""); });
+        rows_.info("Upload status", app.race_upload_status());
+        rows_.info("Included", "Race results and your online name; other online players' names may be in results.");
+        rows_.info("Transfer", "HTTP; saved and retried while offline. No login is used.");
+        rows_.info("Port", "47650 by default; IPv6 custom ports use [address]:port.");
         rows_.action("Data folder", app.data_dir(), "open it", [this, a] { show(*a, a->data_dir()); });
         rows_.action("Screenshots (F12)", "", "open the folder", [this, a] {
             SDL_CreateDirectory((a->data_dir() + "screenshots").c_str());
@@ -1107,7 +1126,7 @@ private:
     FileWindow camera_file_;
     bool camera_import_ = false;
     std::vector<gt3r::race::CustomCamera> camera_export_;
-    bool naming_ = false, naming_started_ = false;
+    bool naming_ = false, naming_started_ = false, upload_server_editing_ = false;
     int naming_id_ = 0;
     std::string typed_text_;
     gt3r::TextKeyboard keys_;

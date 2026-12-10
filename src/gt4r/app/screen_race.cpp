@@ -5327,18 +5327,19 @@ private:
         if (!race_) return;
         const std::uint64_t generation = race_->run_generation();
         if (recent_race_number_ && recent_run_generation_ != generation) recent_race_number_.reset(), recent_race_finalized_ = false;
-        if (!app.publishers().enabled() || editor_ || attract_ || demo_ || saved_replay_ || race_->replaying() || race_->demonstrating() ||
+        if (!app.publishers().recent_history_enabled() || editor_ || attract_ || demo_ || saved_replay_ || race_->replaying() || race_->demonstrating() ||
             !race_->flow().player_finished() || race_->flow().car_count() == 0)
             return;
         Json record = recent_race_record(app);
         if (!recent_race_number_) {
-            recent_race_number_ = app.publishers().publish_recent_race(std::move(record));
+            const bool finalized = finalize || race_->flow().everyone_finished();
+            recent_race_number_ = app.publishers().publish_recent_race(std::move(record), finalized);
             if (recent_race_number_) {
                 recent_run_generation_ = generation;
-                recent_race_finalized_ = finalize || race_->flow().everyone_finished();
+                recent_race_finalized_ = finalized;
             }
         } else if (!recent_race_finalized_ && (finalize || race_->flow().everyone_finished())) {
-            app.publishers().update_recent_race(*recent_race_number_, std::move(record));
+            app.publishers().update_recent_race(*recent_race_number_, std::move(record), true);
             recent_race_finalized_ = true;
         }
     }

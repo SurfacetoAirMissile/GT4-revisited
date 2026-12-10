@@ -25,11 +25,15 @@ time in milliseconds of the last write; a companion should use it to recognize a
 by a crash.
 
 `recent-races.json` is a persistent ring of completed runs, not a current-state snapshot. It is
-written only while **Live data publishers** is on. Turning the setting off stops new entries and
-leaves the existing history intact. The file always has 50 `races` slots; empty slots are `null`.
+written while **Live data publishers** is on or a **Race history upload** server is set. Turning
+both off stops new entries and leaves the existing history intact. The file always has 50 `races`
+slots; empty slots are `null`.
 Slot 0 receives race 1, slot 1 race 2, and so on; race 51 replaces slot 0. `total_races` is the
 monotonic entry number, and `next_slot` is the next slot to be replaced. `race_number` and `slot`
-on each entry let a reader order the wrapped history. The file is loaded when publishers are enabled.
+on each entry let a reader order the wrapped history. `finalized` is false while additional race
+results may still be added; true entries are ready to upload. If the game restarts with a false entry,
+it marks that saved result finalized because it can no longer be updated. Entries from before this
+field existed are treated as finalized. The file is loaded when either setting enables history.
 
 ## Sale-car snapshot (`gt4r.sale-car.v1`)
 
@@ -115,5 +119,25 @@ along the course. Times are milliseconds, distances meters, speeds meters per se
 per hour as named, fuel liters, and lateral acceleration g. Unavailable values are `null` or empty
 arrays.
 
-The publisher does not open a network listener. A companion app can watch these files and serve
-its own page on localhost.
+## Race history upload (`gt4r.race-upload.v1`)
+
+In **Settings > Disc & saves > This app > Race history upload**, entering a numeric IP address opts
+in to sending race history to that server. Enter an IPv4 address, an IPv6 address, or an address
+with a port; the default port is 47650. For an IPv6 address with a custom port, use `[address]:port`.
+The game sends `POST /api/races` over HTTP with `Content-Type: application/json`. The request body
+has `schema: "gt4r.race-upload.v1"`, a `client` object (`id`, `player_name`, and `game_version`), and
+a `races` array using the entries in `recent-races.json`.
+
+The server accepts the complete batch by returning any HTTP 2xx response. A non-2xx response or a
+connection failure leaves the batch pending; the game retries later with increasing delays, up to
+15 minutes. A successful response advances the local acknowledgment through the greatest included
+`race_number`. Requests can be repeated if the response is lost, so the server should de-duplicate
+by `(client.id, race_number, finished_at_unix_ms)`. Entering a server uploads the history already
+in the local 50-slot ring as well as future races. The ring replaces older entries after 50 runs.
+
+The client ID is a random per-install identifier stored in `config.ini`; `player_name` is the
+configured online name. Race entries can include labels and names of other online players. The
+upload uses plain HTTP and has no login or token. Use it with a private network such as Tailscale
+when the server should not be reachable by other machines. Removing the server address stops future
+uploads; local history is kept. This upload is outbound only: GT4R does not open a network listener.
+A companion app can still watch the local publisher files and serve its own page on localhost.

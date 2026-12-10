@@ -16,16 +16,21 @@ JSON contract is in [PUBLISHERS.md](PUBLISHERS.md).
   speed, engine RPM, controls, lap timing, pit/fuel data where available, and four-wheel telemetry.
   A replay publishes the frame currently shown, including while paused.
 - A persistent recent-races history. Each player finish appends one run to `recent-races.json`, a
-  50-slot ring that reloads at startup, preserves history when publishers are switched off, and
+  50-slot ring that reloads at startup, preserves history when both publishers and uploads are off, and
   replaces the oldest slot when full. It records race results, lap times, as-raced performance,
   installed parts, tuning settings, and run statistics without track-position telemetry. It records
   online races and local split-screen battles as multiplayer runs.
+- An optional race-history uploader. Entering a server IP in Settings sends finalized history from
+  the existing ring and new runs to `POST /api/races`; failed or unreachable uploads stay pending
+  and retry in the background. The client sends no request until an address is entered.
 - A Settings toggle at **Settings > Disc & saves > This app > Live data publishers**.
 - Schema documentation and tests for serialization, atomic snapshot writing/clearing, opt-in
-  behavior, and race update cadence.
+  behavior, race update cadence, address parsing, and HTTP success/error responses.
 
-GT4R does not serve the webpage or open an HTTP listener. The companion app reads these files and
-serves its own localhost page. No disc image or player-specific data is included in a package.
+GT4R does not serve a webpage or open a network listener. The companion app can read local files;
+the optional uploader makes outbound HTTP requests only after the player enters an address. The
+request includes a stored client ID, the configured online name, game version, and race entries.
+No disc image or player-specific data is included in a package.
 
 ## Main code locations
 
@@ -33,6 +38,8 @@ serves its own localhost page. No disc image or player-specific data is included
 | --- | --- |
 | `src/gt4r/app/live_publishers.h` / `.cpp` | Snapshot and recent-history data, JSON serialization, opt-in lifecycle, atomic writes and cadence. |
 | `src/gt4r/app/app.h` / `app.cpp` | App ownership, configuration, and orderly shutdown. |
+| `src/gt4r/app/race_history_upload.h` / `.cpp` | One background upload request at a time; the main thread applies completed acknowledgments and retry timing. |
+| `src/gt4r/net/race_upload.h` / `.cpp` | Numeric address parsing and bounded HTTP POST transport. |
 | `src/gt4r/app/sale_car_publisher.h` / `.cpp` | Focused dealer-car extraction. A used lot's focused `Item` row (including numbered rows) provides the selected car through `gcar`; new-car pages use their `CarFace`. |
 | `src/gt4r/app/screen_menu_viewer.cpp` | Sale snapshot update cadence and screen lifecycle. |
 | `src/gt4r/app/screen_race.cpp` | Race and replay snapshots; one-time finish capture and lap/performance-stat collection for recent races. |
@@ -41,36 +48,28 @@ serves its own localhost page. No disc image or player-specific data is included
 | `src/gt4r/app/screen_online_lobby.cpp` | Lobby grid snapshots, refreshed on local or remote member-record changes. |
 | `src/gt4r/net/lobby.cpp` / `src/gt4r/net/car_choice.cpp` | Member change tracking and the as-raced lobby car figures. |
 | `src/gt4r/app/race_world.h` / `.cpp`, `src/gt4r/sim/showroom.h` / `.cpp` | Current race performance from the session's built equipment and condition. |
-| `src/gt4r/app/screen_settings.cpp` | Publisher toggle and output path display. |
+| `src/gt4r/app/screen_settings.cpp` | Publisher toggle, upload address, status, and output path. |
 | `tests/test_live_publishers.cpp` | Serialization, file lifecycle, 50-entry ring wrap/reload/update, online-lobby snapshot, used-lot extraction, and tuned-session performance tests. |
+| `tests/test_race_upload.cpp` | Numeric address parsing and loopback HTTP request/response tests. |
 | `docs/PUBLISHERS.md` | Companion-facing filenames, schemas, fields, units and update behavior. |
 
 ## Testing performed
 
-- RelWithDebInfo targets `gt4r` and `gt4r_tests` built with MSVC 2022.
-- Focused recent-race tests: **2 run, 0 failed**. Publisher tests: **7 run, 2 skipped, 0 failed**;
-  the two skips require a GT4 disc.
-- The full no-disc suite ran **382 tests, skipped 495, and had 0 failed checks**. The GT4 and
-  Prologue disc images were not present at the configured paths, so disc-dependent tests and the
-  scripted race check could not run.
+- Configured and built the RelWithDebInfo `gt4r` and `gt4r_tests` targets with MSVC 2022.
+- The full no-disc suite ran **386 tests, skipped 495, and had 0 failed checks**. This includes
+  loopback HTTP success/error tests and recent-history opt-in/restart recovery tests.
+- The GT4 and Prologue disc images were not present at the configured paths, so disc-dependent race
+  capture checks could not run.
 
-No disc-backed recent-race capture or interactive two-client lobby was run in this environment.
+No disc-backed recent-race capture, live Tailscale server, or interactive two-client lobby was run
+in this environment.
 
-## Windows package produced
+## Package build
 
-The Windows Release package is at `dist/gt4r-windows-x64.zip`. It contains the app and `gt4tool`,
-SDL and ANGLE runtime DLLs, required third-party notices and font licenses, the player guides, and
-this publisher schema documentation. The zip is in the ignored `dist/` folder and is not included
-in source control.
-
-SHA-256:
-
-```text
-1322E5B50CE3135CB0DAA1D46075F451A0795D7ED1023C371970CAEA72F10442  gt4r-windows-x64.zip
-```
-
-To try the publisher output, extract the package, run `gt4r.exe`, choose a disc, and enable the
-publisher setting. By default the snapshots are under
+No distribution package was built for this change, and `dist/gt4r-windows-x64.zip` was not
+refreshed. The current development executable is `build/RelWithDebInfo/gt4r.exe`. To try uploads,
+enter the server IP under **Settings > Disc & saves > This app > Race history upload**. By default
+snapshots are under
 `%APPDATA%/GT4Revisited/GT4Revisited/publishers/`; the app's **Data folder** setting shows the
 exact active location. `GT4R_DATA_DIR`, `RECOMPLAUNCHER_DATA`, or `portable.ini` can choose another
 data folder.

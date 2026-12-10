@@ -188,17 +188,21 @@ struct PublishedRace {
 // atomic snapshots rather than an append-only log.
 class LivePublishers {
 public:
-    void configure(std::string data_dir, bool enabled);
+    void configure(std::string data_dir, bool enabled, bool recent_history_enabled = false);
     void set_enabled(bool enabled);
+    void set_recent_history_enabled(bool enabled);
     bool enabled() const { return enabled_; }
+    bool recent_history_enabled() const { return recent_history_enabled_; }
     const std::string& directory() const { return directory_; }
 
     void publish_sale_car(const std::optional<PublishedCar>& car);
     bool race_update_due(std::string_view mode, std::string_view course, std::string_view sequence, bool paused, bool started, bool finished) const;
     void publish_race(const PublishedRace& race, bool force = false);
-    std::optional<std::uint64_t> publish_recent_race(gt3r::json::Value race);
-    bool update_recent_race(std::uint64_t race_number, gt3r::json::Value race);
+    std::optional<std::uint64_t> publish_recent_race(gt3r::json::Value race, bool finalized = true);
+    bool update_recent_race(std::uint64_t race_number, gt3r::json::Value race, bool finalized = true);
     std::uint64_t recent_race_count() const { return recent_total_; }
+    std::vector<gt3r::json::Value> recent_races_after(std::uint64_t race_number, std::uint64_t& highest_number) const;
+    size_t recent_race_count_after(std::uint64_t race_number) const;
     void clear_sale_car();
     void clear_race();
     void shutdown();
@@ -216,6 +220,7 @@ private:
 
     std::string directory_;
     bool enabled_ = false;
+    bool upload_history_enabled_ = false, recent_history_enabled_ = false;
     bool sale_active_ = false;
     bool race_active_ = false;
     std::string last_sale_key_;
