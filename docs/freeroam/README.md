@@ -37,8 +37,9 @@ and teleport controls, an optional minimal HUD, join-in-progress, and live garag
      point, then tries clear positions along the road. New seats are appended and retained as
      retired seats when a player leaves; active rooms remain limited to six players and their
      player IDs are not reused until the room returns to the lobby.
-   - Mid-race mod packages are unavailable. A car that cannot be built and validated on every
-     machine is refused before it gets a seat.
+   - Mid-race mod packages are unavailable. The host validates a new player's car before admitting
+     it; every copy also validates an incoming car record before applying it. A copy that cannot
+     build the car reports the problem and leaves that seat or swap unapplied.
 
 3. **Live garage car swapping — implemented**
    - The online pause overlay opens the active GT4 save's garage picker without disconnecting; the

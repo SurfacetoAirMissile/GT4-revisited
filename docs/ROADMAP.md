@@ -26,7 +26,7 @@ own code or is judged rather than read.
 - **Prologue** ([formats/prologue.md](formats/prologue.md)): its own step, drivers and School Mode.
 - **The app**: Settings, Controls with rumble and wheels, mods and texture packs, online races
   ([specs/net.md](specs/net.md)), including GT4-track free-roam rules, local reset and teleport,
-  and the optional minimal HUD.
+  the optional minimal HUD, joining a running room, and live garage car swapping.
 
 ## Next
 

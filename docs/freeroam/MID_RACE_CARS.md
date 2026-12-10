@@ -29,10 +29,10 @@ Hello during `Racing` only when that setting is on; `Loading` and a full session
 
 The engine's race phases are set by three messages, and each one reaches everybody:
 
-- `load()` (`start_load`, around line 1856) sets the host to `Loading`, clears every remote state
+- `load()` (`Session::start_load`) sets the host to `Loading`, clears every remote state
   (`remotes_.clear()`), resets every player's loaded flag, and broadcasts `Load` with the course, the
   laps, and the grid to every connection. A client that receives it clears its own remote states and
-  sets `Loading` (session.cpp, lines 1598 to 1611).
+  sets `Loading`.
 - `go()` moves everyone to `Racing` at the start moment.
 - `lobby()` moves everyone back to `Lobby`.
 
@@ -42,13 +42,9 @@ receive the reliable `Seat` event after the roster; their simulation and race cl
 
 ### Alternatives that do not provide in-place changes
 
-**Restart the race for everyone when someone joins or changes car.** The world is rebuilt from the
-roster, which the code can already do (`restart_world` plus a new `Load`). But every machine then
-loses its position, speed, tire wear, and fuel unless each car is re-seeded at its last state, and
-the whole room pauses while the race loads. Re-seeding is also not free: it needs the pose
-placement that exists only for the pit box (`Session::place_standing`) and a velocity to be set
-with it. The result is a visible restart on every join, which the step's wording rules out ("keep
-the session alive" and "in place").
+**Restart the race for everyone.** A room-wide `Load` clears remote states and ticks, and rebuilding
+restarts cars from their start places and pauses while the race loads. It does not preserve the
+running position and physics state required for a join or same-seat replacement.
 
 **Reserve placeholder seats when the race starts.** The room could start with six seats, empty
 ones carrying a stand-in car. The problem is the model. A remote car's prediction runs on the
@@ -72,12 +68,14 @@ Remote prediction compares each state with the receiving machine's race clock (`
 that offset to local flow time for sent snapshots, prediction and service events. The joiner's
 three-second ghost begins at its join time rather than the room's original start.
 
-### Constraints the design has to respect
+### Constraints
 
-- **Mod car packages move only in the lobby.** The engine's package transfer is paced to run only
-  when the session is in its lobby (`pump_transfers`, session.cpp, around line 2100). A joiner whose
-  car is a mod car this room lacks cannot have the package during a race. The host rejects a join or
-  swap whose car cannot be built and validated on the room's machines.
+- **Mod car packages move only in the lobby.** The engine's package transfer runs only while the
+  session is in its lobby (`Session::pump_transfers`). A joiner whose
+  car is a mod car this room lacks cannot have the package during a race. The host rejects a new
+  player whose car it cannot build; each receiver also validates the car record before applying it.
+  A receiver that cannot build or load the model reports the failure and leaves that seat or swap
+  unapplied. The protocol does not collect validation acknowledgements from every peer.
 - **Car records travel during a race.** `set_car_info` has no phase check, so a car change can be
   published to the room while racing. The lobby's `poll` returns early during a race, but publishing
   does not go through `poll`, so the record still goes out.
@@ -122,8 +120,8 @@ course position. The room only enables admission in free roam, which has no fini
   seat's car. A seat keeps its index on replacement, so the other seats, the flow, and the world do not
   move.
 - `NetField` adds a remote car (`set_posed`, then a prediction attached from the
-  new car's solo session) and to replace one (a new solo session, a fresh `RemoteCar`, and a ghost
-  until its first state arrives, which is the existing "no state yet" rule).
+  new car's solo session) and replaces one with a new solo session and a fresh `RemoteCar`, ghosted
+  until its first state arrives under the existing "no state yet" rule.
 - A joiner's elapsed room steps form its `clock_base`; snapshots, predictions and service timings
   use the room clock. Its initial three-second ghost is measured from its own join time.
 
@@ -132,15 +130,15 @@ course position. The room only enables admission in free roam, which has no fini
 All of this is generic and belongs in the shared engine's documentation as well.
 
 - `Settings::open_race` is carried at the end of the settings message and is off by default. Protocol
-  7 adds the reliable `Seat` message.
+  7 adds the reliable `Seat` message; protocol-6 clients cannot join these rooms.
 - The Hello check accepts a joiner while the session is `Racing` and `open_race` is set. It still
   refuses while `Loading` (a joiner would miss the start), and it still refuses when the session is
   full.
-- On admission during `Racing`, the host sends the joiner its `Load` (course, laps, and the grid,
-  with the joiner's seat in it) and then its `Go` (the room's start moment), both addressed to that
-  connection. Nobody else receives a `Load`, so nobody's race resets.
-- The host broadcasts a new reliable message, `Seat`, that names the joiner and its seat index. The
-  existing players use it to append a seat. Each client handles it as an event, like `Roster`.
+- On admission during `Racing`, the host sends the new `Roster` first, then the joiner its private
+  `Load` (the full grid) and `Go` (the room's start moment). Existing players receive the reliable
+  `Seat` after the roster; nobody else receives a `Load`, so no race resets.
+- A player ID already used by a seat remains reserved until the host returns to the lobby. This keeps
+  a reconnect from identifying with a retired seat.
 - The room's `load()` is refused while a race runs, so a room runs one race at a time, as today.
 
 Each piece is checked by a loopback test in `tests/test_net_session.cpp`: an admitted joiner gets
@@ -152,10 +150,12 @@ Each piece is checked by a loopback test in `tests/test_net_session.cpp`: an adm
 - A joiner builds its race from the `Load` it receives, using the room's records (`Lobby::on_event`,
   the `Load` case, `src/gt4r/net/lobby.cpp`). A seat without a car record is an error, not a skipped
   car, once joins exist.
-- A player already in a race learns of a joiner from `Seat`, reads the joiner's record from the
-  session's car info, validates it, prepares the visual, and appends the seat.
+- A player already in a race learns of a joiner from `Seat`, reads the joiner's record from session
+  car info, validates it, prepares the visual, and appends the seat when that visual is ready.
 - A car change is published as a changed record. Each receiver validates it against the room's
-  limits; the owner and peers replace the same seat while keeping its index.
+  limits; the owner and peers replace the same seat while keeping its index. If a receiving copy
+  cannot build a later car record, it reports the failure and leaves that update unapplied; the
+  protocol does not gather acknowledgements from every peer.
 - A joiner's car model is decoded before its seat is shown, so the first frame of a joiner does not
   wait on a decode. Where that cannot be arranged, the joiner appears after its model is ready.
 
@@ -168,14 +168,14 @@ Each piece is checked by a loopback test in `tests/test_net_session.cpp`: an adm
 - Net: a joined seat's ghost reasons follow the existing rules; a replaced seat's prediction uses
   the new car's solo session.
 - Engine: the loopback tests above.
-- Two copies of the app, one joining a running free roam, directly and through a relay server
-  (in the style of the existing `net_race_six_cars` test).
+- The app-level pause picker and two-window flow have not been exercised end to end; the session
+  tests cover direct and relayed joins and the net/simulation tests cover appending and replacing a
+  car at the race layers.
 
 ## Verification and remaining check
 
 Focused engine, race-flow and simulation tests cover admission, room-clock alignment, appended and
-replaced state, and the vector-size invariant. The remaining end-to-end check is two app copies joining
-and swapping cars directly and through a relay; see `CLAUDE.md` for the full-suite policy.
+replaced state, and the vector-size invariant. See `CLAUDE.md` for the full-suite policy.
 
 ## Settled behavior
 

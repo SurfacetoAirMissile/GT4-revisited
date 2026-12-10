@@ -535,10 +535,10 @@ RaceWorld::~RaceWorld() = default;
 RaceWorld::PreparedCar RaceWorld::prepare_car(const WorldEntry& e, size_t car_index) const {
     PreparedCar prepared;
     prepared.label = e.label;
-    const db::CarEntry* entry = nullptr;
+    std::optional<db::CarEntry> entry;
     for (const db::CarEntry& c : app_.db()->cars())
         if (c.label == e.label) {
-            entry = &c;
+            entry = c;
             break;
         }
     if (!entry) throw FormatError("The car database has no car " + e.label + ".");

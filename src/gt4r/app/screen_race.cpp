@@ -4744,11 +4744,16 @@ public:
     }
 
     void open_garage_swap() {
-        if (!menus_ || !net::lobby().host_member().limits.garage_cars) {
+        if (!net::lobby().host_member().limits.garage_cars) {
             race_->post_notice("This room does not allow garage cars");
             return;
         }
-        garage_swap_choices_ = menu::garage_choices(*menus_);
+        menu::Runtime* game = online_game_ ? online_game_ : menus_;
+        if (!game) {
+            race_->post_notice("No garage cars are available in the active save");
+            return;
+        }
+        garage_swap_choices_ = menu::garage_choices(*game);
         if (garage_swap_choices_.empty()) {
             race_->post_notice("No garage cars are available in the active save");
             return;
@@ -8174,7 +8179,7 @@ private:
         }
     }
     menu::Runtime* menus_ = nullptr;    // the race's menus run on these (from the menus that asked)
-    menu::Runtime* online_game_ = nullptr; // the save that receives an online race's credits payout
+    menu::Runtime* online_game_ = nullptr; // the active save for online race payouts and garage swaps
     OptionsTiles options_tiles_;        // the Options' Screen and Settings tiles there
     std::unique_ptr<menu::Runtime> own_menus_; // a scripted run's
     std::string sequence_;              // the race sequence ("single_race")
