@@ -10,9 +10,23 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace gt4r::net {
+
+inline constexpr std::string_view kCustomMapCoursePrefix = "gt4r-map:";
+
+inline std::string custom_map_course(std::string_view id) {
+    return std::string(kCustomMapCoursePrefix) + std::string(id);
+}
+
+inline bool custom_map_course_id(std::string_view course, std::string& id) {
+    if (course.size() <= kCustomMapCoursePrefix.size() || course.substr(0, kCustomMapCoursePrefix.size()) != kCustomMapCoursePrefix)
+        return false;
+    id.assign(course.substr(kCustomMapCoursePrefix.size()));
+    return true;
+}
 
 // One car of the race, as every machine builds it from its own disc.
 struct RaceCar {
@@ -45,6 +59,8 @@ struct RaceRules {
 
 struct OnlineRace {
     std::string course;        // the course's label ("tsukuba", "r_tsukuba")
+    std::string custom_map_id; // non-empty for a custom-map race
+    std::string bundle_hash;   // SHA-256 of the custom map's complete bundle
     RaceRules rules;
     std::vector<RaceCar> cars; // in grid order, the pole first
     int ours = 0;              // this machine's index in cars

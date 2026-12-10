@@ -11,6 +11,7 @@
 // relay server; `paint`, `tire`, `mt=1`, `races=2` more; `port`). The race itself reads GT4R_RACE as Drive does.
 
 #include "gt4r/app/online.h"
+#include "gt4r/freeroam/map_bundle.h"
 #include "gt4r/net/version_check.h"
 
 #include "base/config.h"
@@ -112,6 +113,14 @@ bool online_setup(App& app) {
     l.performance_of = [b, sdb](const net::CarChoice& c, const std::string& course) {
         const std::optional<sim::CourseRow> row = sim::course_row(*sdb, course);
         return b->performance(c, row ? row->kind : 0);
+    };
+    l.verify_custom_map = [&app](const std::string& id, const std::string& expected_hash) {
+        const std::vector<freeroam::MapBundle> maps = freeroam::discover_maps(app.data_dir());
+        const auto found = std::find_if(maps.begin(), maps.end(), [&](const freeroam::MapBundle& map) { return map.id == id; });
+        if (found == maps.end()) return "custom map " + id + " is not installed";
+        if (!found->valid()) return "custom map " + id + " is invalid: " + found->error;
+        if (found->bundle_hash != expected_hash) return "custom map " + id + " does not match the host's bundle";
+        return std::string();
     };
     l.tires_of = [b](const net::CarChoice& c) { return b->tires(c); };
     l.tire_choices = [b](const net::CarChoice& c) { return b->tire_choices(c); };

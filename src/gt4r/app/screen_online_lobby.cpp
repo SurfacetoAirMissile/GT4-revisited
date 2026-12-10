@@ -11,6 +11,7 @@
 #include "gt4r/app/car_icon.h"
 #include "gt4r/app/online.h"
 #include "gt4r/app/live_publishers.h"
+#include "gt4r/freeroam/map_bundle.h"
 
 #include "app/online_lobby.h"
 #include "app/text_keyboard.h"
@@ -76,6 +77,7 @@ public:
         rules_.free_roam = number("free_roam", 0) != 0;
         rules_.fuel = number("fuel", 1) != 0;
         rules_.collisions = number("collisions", 1) != 0;
+        if (!selected_custom_map_id().empty()) rules_.free_roam = true;
         choice_.label = cfg.get("online", "car").value_or(cars_ && !cars_->cars().empty() ? cars_->cars().front().label : std::string());
         choice_.paint = u8(std::clamp(number("paint", 0), 0, 127));
         choice_.automatic = cfg.get("online", "gearbox").value_or("at") != "mt";
@@ -170,6 +172,9 @@ private:
         } catch (const std::exception& e) {
             LOG_WARN("Online: the courses: %s", e.what());
         }
+        custom_maps_ = freeroam::discover_maps(app.data_dir());
+        for (const freeroam::MapBundle& map : custom_maps_)
+            if (map.valid()) courses.push_back({net::custom_map_course(map.id), "Custom map: " + map.name});
         set_courses(std::move(courses));
     }
 
@@ -228,6 +233,7 @@ private:
         l.poll(); // (its events come to session_event through Lobby::observe)
         if (l.closed()) {
             publish_lobby_snapshot(false);
+            if (const std::string error = l.take_error(); !error.empty()) status(error, true);
             l.end();
             return;
         }
@@ -242,6 +248,7 @@ private:
     void side_frame() override {
         // The local network's lobbies are found while the host's is open.
         net::Lobby& l = net::lobby();
+        sync_map_ack();
         const bool answers = l.host() && !l.session().via_server();
         if (answers && !discovery_.open()) discovery_.host(loopback_only());
         if (!answers && discovery_.open()) discovery_.close();
@@ -285,9 +292,13 @@ private:
     }
     void settings_changed() override {
         rules_.laps = laps_, rules_.ghost_ping_ms = ghost_ms_;
+        if (!selected_custom_map_id().empty()) rules_.free_roam = true;
         announce();
     }
-    std::string shown_course() const override { return net::lobby().host_member().course; }
+    std::string shown_course() const override {
+        const net::Member& host = net::lobby().host_member();
+        return host.custom_map_id.empty() ? host.course : net::custom_map_course(host.custom_map_id);
+    }
     int shown_laps() const override { return net::lobby().host_member().rules.laps; }
     u16 shown_ghost_ms() const override {
         return u16(net::lobby().host() ? ghost_ms_ : net::lobby().host_member().rules.ghost_ping_ms);
@@ -306,8 +317,9 @@ private:
         switch (id) {
         case kWear: r = gt3r::lobby_row_of(kWear, "Tire wear", rules.tire_wear ? "On" : "Off", host, host); break;
         case kFreeRoam:
-            r = gt3r::lobby_row_of(kFreeRoam, "Free roam", rules.free_roam ? "On" : "Off", host, host,
-                                   rules.free_roam ? "No laps, no start hold and no finish: drive on until you leave" : "");
+            r = gt3r::lobby_row_of(kFreeRoam, "Free roam", rules.free_roam ? "On" : "Off", host && !host_has_custom_map(),
+                                   host && !host_has_custom_map(), host_has_custom_map() ? "Custom maps always use free roam"
+                                   : rules.free_roam ? "No laps, no start hold and no finish: drive on until you leave" : "");
             break;
         case kFuel: r = gt3r::lobby_row_of(kFuel, "Fuel", rules.fuel ? "On" : "Off", host, host, rules.fuel ? "" : "The cars use no fuel"); break;
         case kCollisions:
@@ -382,7 +394,7 @@ private:
             settings_changed();
             break;
         case kFreeRoam:
-            if (!host || (!h && !cross)) return;
+            if (!host || host_has_custom_map() || (!h && !cross)) return;
             rules_.free_roam = !rules_.free_roam;
             settings_changed();
             break;
@@ -493,7 +505,7 @@ private:
             const std::array<u8, 3>& c = (*paints)[m.choice->paint].rgb;
             out.rgb = u32(c[0]) | u32(c[1]) << 8 | u32(c[2]) << 16;
         }
-        out.blocked = !l.car_problem(i).empty();
+        out.blocked = !l.car_problem(i).empty() || !l.map_problem(i).empty();
         return out;
     }
 
@@ -523,6 +535,9 @@ private:
     }
     std::string start_problem() override {
         net::Lobby& l = net::lobby();
+        if (const std::string problem = local_selected_map_problem(); !problem.empty()) return "Your custom map: " + problem;
+        for (int i = 0; i < l.count(); ++i)
+            if (const std::string why = l.map_problem(i); !why.empty()) return l.name(i) + ": " + why;
         for (int i = 0; i < l.count(); ++i)
             if (const std::string why = l.car_problem(i); !why.empty())
                 return (i == l.my_index() ? std::string("Your car") : l.name(i) + "'s car") + ": " + why;
@@ -530,6 +545,7 @@ private:
     }
     std::string ready_problem() const override {
         net::Lobby& l = net::lobby();
+        if (const std::string problem = local_selected_map_problem(); !problem.empty()) return problem;
         if (choice_.label.empty()) return "no car chosen";
         if (!l.host_member().limits.any_car && !choice_.garage &&
             std::find(favorites_.begin(), favorites_.end(), choice_.label) == favorites_.end())
@@ -540,8 +556,53 @@ private:
         net::Lobby& l = net::lobby();
         for (int i = 0; i < l.count(); ++i)
             if (i != l.my_index())
+                if (const std::string why = l.map_problem(i); !why.empty()) return l.name(i) + ": " + why;
+        for (int i = 0; i < l.count(); ++i)
+            if (i != l.my_index())
                 if (const std::string why = l.car_problem(i); !why.empty()) return l.name(i) + "'s car: " + why;
         return {};
+    }
+
+    const freeroam::MapBundle* find_custom_map(const std::string& id) const {
+        if (id.empty()) return nullptr;
+        const auto found = std::find_if(custom_maps_.begin(), custom_maps_.end(), [&](const freeroam::MapBundle& map) { return map.id == id; });
+        return found == custom_maps_.end() ? nullptr : &*found;
+    }
+    std::string selected_custom_map_id() const {
+        std::string id;
+        return net::custom_map_course_id(course_label(), id) ? id : std::string();
+    }
+    bool host_has_custom_map() const {
+        const net::Lobby& l = net::lobby();
+        return l.host() ? !selected_custom_map_id().empty() : !l.host_member().custom_map_id.empty();
+    }
+    std::string local_map_problem(const std::string& id, const std::string& expected_hash) const {
+        if (id.empty()) return {};
+        const freeroam::MapBundle* map = find_custom_map(id);
+        if (!map) return "Custom map " + id + " is not installed";
+        if (!map->valid()) return "Custom map " + id + " is invalid: " + map->error;
+        if (expected_hash.empty()) return "The host's bundle hash for custom map " + id + " is missing";
+        if (map->bundle_hash != expected_hash) return "Custom map " + id + " does not match the host's version";
+        return {};
+    }
+    std::string local_selected_map_problem() const {
+        const net::Lobby& l = net::lobby();
+        if (l.host()) {
+            const std::string id = selected_custom_map_id();
+            const freeroam::MapBundle* map = find_custom_map(id);
+            return local_map_problem(id, map && map->valid() ? map->bundle_hash : std::string());
+        }
+        const net::Member& host = l.host_member();
+        return local_map_problem(host.custom_map_id, host.bundle_hash);
+    }
+    void sync_map_ack() {
+        net::Lobby& l = net::lobby();
+        if (!l.active()) return;
+        const net::Member& host = l.host_member();
+        const std::string target = host.custom_map_id + "/" + host.bundle_hash;
+        if (target == map_ack_target_) return;
+        map_ack_target_ = target;
+        announce();
     }
 
     // ---- Our pages: the courses, the car rules.
@@ -587,6 +648,7 @@ private:
     }
     void choose_course(int i) {
         course_sel_ = i;
+        if (!selected_custom_map_id().empty()) rules_.free_roam = true;
         settings_changed();
         remember();
         back_to_lobby();
@@ -885,9 +947,22 @@ private:
         const net::CarChoice c = with_digest();
         const bool host = l.session().is_host();
         const int sequence = ready_ || starting_ ? 8 : 2;
+        const std::string selected_map_id = host ? selected_custom_map_id() : std::string();
+        const std::string ack_map_id = host ? selected_map_id : l.host_member().custom_map_id;
+        const freeroam::MapBundle* ack_map = find_custom_map(ack_map_id);
+        const std::string ack_hash = ack_map && ack_map->valid() ? ack_map->bundle_hash : std::string();
+        const freeroam::MapBundle* selected_map = find_custom_map(selected_map_id);
         l.change([&](net::Member& m) {
             m.choice = c, m.sequence = sequence;
-            if (host) m.rules = rules_, m.limits = limits_, m.course = course_label();
+            m.map_ack_hash = ack_hash;
+            if (host) {
+                m.rules = rules_, m.limits = limits_, m.course = course_label();
+                m.custom_map_id = selected_map && selected_map->valid() ? selected_map_id : std::string();
+                m.bundle_hash = m.custom_map_id.empty() ? std::string() : selected_map->bundle_hash;
+                if (!m.custom_map_id.empty()) m.rules.free_roam = true;
+            } else {
+                m.custom_map_id.clear(), m.bundle_hash.clear();
+            }
         });
     }
 
@@ -905,7 +980,8 @@ private:
         state.local_index = lobby.my_index();
         state.local_host = lobby.host();
         state.round = lobby.round();
-        state.course_label = !host.course.empty() ? host.course : course_label();
+        state.course_label = !host.custom_map_id.empty() ? net::custom_map_course(host.custom_map_id)
+                                                         : !host.course.empty() ? host.course : course_label();
         state.laps = host.rules.laps;
         state.tire_wear = host.rules.tire_wear;
         state.handicap = host.rules.handicap;
@@ -998,7 +1074,8 @@ private:
 
     void race(net::OnlineRace online) {
         RaceStart start;
-        start.course = online.course;
+        start.course = online.custom_map_id.empty() ? online.course : online.custom_map_id;
+        start.custom_map = online.custom_map_id;
         const net::RaceCar& mine = online.cars[size_t(online.ours)];
         start.car = mine.label, start.paint = int(mine.paint), start.cars = int(online.cars.size()), start.laps = online.rules.laps;
         start.online = std::make_shared<const net::OnlineRace>(std::move(online));
@@ -1098,6 +1175,7 @@ private:
     std::vector<std::string> favorites_;
     net::Discovery search_, discovery_;
     std::vector<net::FoundLobby> found_;
+    std::vector<freeroam::MapBundle> custom_maps_;
     net::RaceRules rules_;
     net::LobbyLimits limits_;
     net::CarChoice choice_;
@@ -1115,6 +1193,7 @@ private:
     mutable std::vector<int> choices_;
     int garage_at_ = kDiscCar;
     bool ready_ = false, starting_ = false, code_written_ = false;
+    std::string map_ack_target_;
     float power_factor_ = 1;
     std::string power_name_ = "PS";
     int course_top_ = 0, course_pick_ = 0, rules_sel_ = 0, tires_sel_ = 0;

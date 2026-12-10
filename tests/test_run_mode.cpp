@@ -24,6 +24,8 @@ TEST(run_mode_played) {
         CHECK(!m.windowless && !m.scripted && !m.pictures);
         CHECK(m.pace == 0);
     }
+    const RunMode custom_map = mode({"disc.iso", "--custom-map", "C:\\maps\\test_playground"});
+    CHECK(!custom_map.windowless && !custom_map.scripted && !custom_map.pictures);
     CHECK(mode({"disc.iso", "--headless"}).windowless);
     CHECK(mode({"disc.iso"}, {{"GT4R_HEADLESS", "1"}}).windowless);
     CHECK(!mode({"disc.iso"}, {{"GT4R_HEADLESS", "0"}}).windowless);

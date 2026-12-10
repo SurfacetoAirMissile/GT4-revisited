@@ -72,6 +72,9 @@ struct WorldEntry {
 
 struct WorldSetup {
     std::string course;              // a course file's name ("tsukuba")
+    std::string custom_map;          // a local custom-map ID or bundle directory; it has its own road and visual scene
+    std::string custom_map_hash;     // required online bundle hash when this map came from a network lobby
+    std::string custom_visual;        // a test overlay: the id of an installed map whose visual.glb is drawn instead of the course
     std::vector<WorldEntry> entries; // the first is the player's
     bool smoke = true;
     bool reflection = true;
@@ -498,6 +501,9 @@ public:
     void stand_car(size_t car, float x, float z, float heading);
     // An intentional free-roam relocation with its validated road height, in course coordinates (y up).
     bool stand_car_at(size_t car, float x, float y, float z, float heading);
+    // Whether this world is running on a custom map; reset_custom_car chooses its nearest valid map spawn.
+    bool has_custom_map() const;
+    bool reset_custom_car(size_t car);
 
     // The cars' icons (the results page's): each car standing side-on, its front to the left, drawn
     // over `canvas` (the 640 x 480 page on the screen) with its middle at (x, y) of the page.
@@ -634,6 +640,7 @@ private:
         float far = 0;
         size_t wet_at = 0; // where the road's reflection goes among the items (after the scenery, before the cars)
         bool wet = false;
+        bool custom_scene = false;
         int hidden = -1;
         bool split = false;
     };

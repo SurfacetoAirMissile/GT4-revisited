@@ -399,6 +399,7 @@ bool App::init(int argc, char** argv) {
         if (a == "--host") online = {gt3r::LaunchSession::Kind::Host, {}, {}};
         else if (a == "--join" && has_value) online = {gt3r::LaunchSession::Kind::Join, argv[++i], {}};
         else if (a == "--browse" && has_value) browse_ = argv[++i];
+        else if (a == "--custom-map" && has_value) custom_map_ = argv[++i];
         else if (a == "--shot" && has_value) shot_path_ = argv[++i];
         else if (a == "--screen" && has_value) start_ = argv[++i];
         else if (a == "--shot-frame" && has_value) shot_frame_ = std::atoi(argv[++i]);
@@ -426,6 +427,7 @@ bool App::init(int argc, char** argv) {
             add(argv[++i], 0);
         } else if (!a.empty() && a[0] != '-') disc_path = a;
     }
+    if (!custom_map_.empty()) start_ = "race";
     if (scripted_) keep_pace_in_background();
     if (recorder_) apply_sound(); // (no music in a recording)
     if (disc_path.empty()) disc_path = config_.get("game", "disc").value_or("");

@@ -57,13 +57,23 @@ and teleport controls, an optional minimal HUD, join-in-progress, and live garag
    - The teleport picker lists available players. Up/Down selects; Cross confirms; Triangle, Circle,
      or Start cancels. Teleport puts the local car at a clear road point behind or beside the target;
      the target stays put and the local car stops.
-   - Settings > Online races > **Free-roam minimal HUD** is local to this copy and off by default.
-     When on, it shows speed, gear, tachometer, player names, and the map without the time, car-name,
-     lap, or position counters; its online standings list omits rank numbers.
+    - Settings > Online races > **Free-roam minimal HUD** is local to this copy and off by default.
+      When on, it shows speed, gear, tachometer, player names, and the map without the time, car-name,
+      lap, or position counters; its online standings list omits rank numbers.
+
+5. **Local built-in-course test route — implemented**
+   - Start with `--screen race` and set `GT4R_RACE="course=tsukuba,car=<car-label>,cars=1,freeroam=1"`
+     to run a local scripted free-roam test without opening an online room. It starts immediately
+     and has no laps, time limit, or finish; omit `cars=1` to keep the scripted race's other cars.
+     Online reset, teleport, join-in-progress, and garage-swap controls remain online-only.
 
 ---
 
 ## Stage 2: Custom Environments
+
+Custom-map files and discovery follow [the version 1 map bundle format](MAP_BUNDLE.md). Custom maps
+are available locally through Arcade and Free Run and online through the free-roam lobby; built-in
+GT4-track free roam remains an option for testing and regression checks.
 
 GT4's physics step (`src/gt4r/sim/session.*`) only reads world geometry through
 `sim::RoadGround` (`src/gt4r/sim/ground.h`), which wraps `course::Runway`
@@ -76,43 +86,65 @@ GT4's physics step (`src/gt4r/sim/session.*`) only reads world geometry through
 
 ### Custom Map Bundle Format
 
-Store each custom environment in a self-contained directory (or archive) outside the repo:
-
-- `map.json` — metadata: name, spawn points (`pos`, `heading`), sky/lighting parameters, ocean
-  or out-of-bounds reset height, and material-name-to-GT4-surface mappings.
-- `collision.glb` (or `.obj`) — drivable ground mesh and optional wall polylines.
-- `visual.glb` — renderable scene geometry and textures.
+See [MAP_BUNDLE.md](MAP_BUNDLE.md) for the version 1 schema and discovery rules. A bundle is a
+self-contained directory outside the repo containing `map.json`, `collision.glb`, and `visual.glb`.
 
 ### Steps
 
-1. **In-memory `Runway` builder**
-   - Load `collision.glb`, convert coordinates to GT4's Y-up meter scale, and populate
-     `course::Runway`:
-     - `vertices` and `triangles` with GT4 surface material indices (`bits` 0..4) and wet flags
-       (`kind` bit 1): asphalt, dirt, gravel, grass, snow, cobble, wet variants.
-     - Spatial lookup tree (`tree`, `tree_depth`, `clusters`) plus `index_triangles()` so
-       `RoadGround::query` works without changing the physics step.
-     - `wall_vertices` and wall chains generated either from explicit boundary polylines or from
-       steep collision triangles (e.g., slope > 60 degrees).
-     - `grid` populated from `map.json` spawn points.
-   - *Constraint to watch*: `Runway::Triangle` and `Runway::Cluster` currently use `u16` indices
-     (max 65,535 vertices and 65,535 triangles). Keep collision meshes under that cap initially,
-     or widen indices / add a second `RoadGround` backend if larger worlds need more triangles.
+1. **Map bundle spec & discovery — implemented**
+   - Installed bundles live at `<data folder>/maps/<id>/` and contain `map.json`, `collision.glb`,
+     and `visual.glb`. Discovery validates metadata and required GLB files, checks the declared
+     collision-file SHA-256, and calculates a bundle hash for later multiplayer verification.
+   - Invalid bundles remain discoverable with a validation message, so a map picker can explain
+     why one is unavailable.
 
-2. **Custom scene renderer**
-   - Add a `CustomScene` draw path alongside `race::CourseScene` in `src/gt4r/app/screen_race.cpp`
-     that renders standard indexed triangle meshes + textures (glTF/PNG) directly on the GPU,
-     avoiding PS2 `mdls` vertex/texture limits and supporting longer draw distances.
-   - Provide basic directional sun lighting, skybox/fog, and frustum culling by chunk.
+2. **In-memory `Runway` builder — implemented**
+   - Decode embedded glTF positions, indices, material names, and node transforms directly in the
+     map's Y-up, meter coordinate frame. Populate `course::Runway` vertices and triangles with the
+     mapped surface (`bits` 0..4) and wet flag (`kind` bit 1).
+   - Build a spatial lookup tree and call `index_triangles()` so `RoadGround` answers ground and
+     surface queries without changes to the physics step. Copy map spawns into `Runway::grid` and
+     use explicit wall polylines, or perimeter edges of steep collision triangles when none are
+     supplied.
+   - Reject meshes above the selected `u16` budget: at most 65,535 vertices and 65,535 triangles.
 
-3. **Test playground**
-   - Build a small glTF test map (flat skidpad, ramp, dirt loop, grass infield, perimeter walls)
-     to verify scale, surface grip differences, jump/landing behavior, wall sliding, and
-     multiplayer sync before tackling large maps.
+3. **Custom scene renderer — implemented**
+   - `race::CustomScene` uses the engine's glTF loader, `GpuModel`, and `View3D`; it restores the
+     bundle's GT4 axes, chunks geometry into 256 m cells, and uses per-mesh frustum culling.
+   - Map sky settings supply a gradient background, directional lighting, fog, and draw distance.
+     With `--screen race`, `GT4R_RACE="course=tsukuba,cars=1,freeroam=1,visual=<map-id>"` previews an installed
+     visual in place of the built-in course scenery; the built-in course still supplies physics in
+     this test path.
 
-4. **Multiplayer map sync**
-   - Include the custom map ID and a content hash in the room header so clients verify they have
-     the same map bundle installed before joining.
+4. **Test playground — implemented**
+   - Generate an external, dependency-free bundle with `tools/freeroam/make_test_playground.py`
+     (flat skidpad, ramp and landing, dirt/gravel/grass/wet patches, perimeter walls, reset height,
+     and sky settings). For a picker entry, write it to `<data folder>/maps/test_playground/`;
+     generated map files stay outside the repository.
+    - Launch it locally with `gt4r <GT4 disc> --custom-map test_playground` (or pass the bundle
+      directory directly). This starts a one-car, no-lap free roam using both the bundle's collision
+      road and visual scene. The map's `reset_y` respawns a car that falls below its out-of-bounds
+      height; the rebindable free-roam reset control returns it to the nearest valid spawn.
+    - Keep `--screen race` with `GT4R_RACE="course=tsukuba,cars=1,freeroam=1"` for built-in-course
+      regression checks. Online custom-map rooms are covered by Step 6.
+
+5. **Arcade and Free Run entry points — implemented**
+   - The app's Quick Race screen lists discovered bundles under **Arcade & Free Run > Custom maps**.
+     Choose a car and transmission, then start a local one-car free run on the custom road and scene.
+     Invalid bundles stay listed with their validation error.
+   - Built-in GT4 courses remain available in the Single Race and license-test free-run lists; the
+     Stage 1 `GT4R_RACE="course=tsukuba,cars=1,freeroam=1"` route remains available for regression
+     testing. The original disc-menu scripts are unchanged.
+
+6. **Multiplayer map sync — implemented**
+   - The online course picker lists valid installed bundles. Selecting one forces free roam and
+     carries its custom ID and `bundle_hash` in the host's lobby record and the session course ID.
+   - Each guest acknowledges its installed bundle hash. Readiness and the host's start are blocked
+     while any copy is missing the map or has a different hash; each machine validates again when
+     the race loads and refuses the race with a clear message if its copy is missing or changed.
+   - Custom maps use the Stage 1 free-roam room flow, including join-in-progress and live garage car
+     swaps. Every racing copy runs its local map files; bundles are not transferred through the
+     session. Built-in course rooms continue to use their existing labels and behavior.
 
 ---
 

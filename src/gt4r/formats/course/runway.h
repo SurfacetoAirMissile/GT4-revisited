@@ -76,6 +76,9 @@ struct Runway {
     // the tag's low 16 bits, its last vertex minus (length - 1) there (the link back to the first:
     // the chains are closed); bit 16 marks a few vertices (not yet understood).
     std::vector<s16> wall_indices; // wall vertices by lookup cell (not yet understood)
+    // Explicit wall edges for in-memory builders that need open chains. When non-empty these
+    // pairs are used by wall_segments(); disc roads continue to use WallVertex::tag chains.
+    std::vector<std::pair<u32, u32>> wall_edges;
     // The walls' segments as pairs of wall vertices.
     std::vector<std::pair<u32, u32>> wall_segments() const;
     std::vector<Cluster> clusters;

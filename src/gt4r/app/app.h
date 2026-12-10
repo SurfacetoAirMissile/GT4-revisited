@@ -281,6 +281,7 @@ public:
     void set_xr_settings(const gt3r::xr::Settings& s); // [vr], applied at once and kept
 #endif
     const std::string& data_dir() const { return data_dir_; }
+    const std::string& custom_map() const { return custom_map_; }
     SDL_FRect safe_area_window() const; // (app_settings.cpp) the window clear of a phone's cutout and rounded corners
     std::string mods_dir() const { return data_dir_ + "mods"; }
     const std::string& last_error() const { return last_error_; }
@@ -423,6 +424,7 @@ private:
     std::string last_error_;
 
     std::string browse_;                // --browse: a file the browser opens at start
+    std::string custom_map_;            // --custom-map: a custom map ID or bundle directory to run
     std::string start_;                 // --screen cars | courses: the hub's item opened at start
     std::string shot_path_;             // --shot: a picture of one frame, then quit
     int shot_frame_ = 30;               // --shot-frame
@@ -505,6 +507,7 @@ struct OnlineRace;
 
 struct RaceStart {
     std::string course; // a course file's name ("tsukuba")
+    std::string custom_map; // a local custom-map ID or bundle directory; no disc course is used
     std::string car;    // a car's label
     int paint = 0;      // the car's paint by index
     int cars = 6;       // on the grid

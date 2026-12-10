@@ -430,10 +430,12 @@ Gran Turismo 4: Prologue has no such race. Leaving the lobby goes back to where 
    before that. *Host by address* opens a lobby on the local network (UDP port 47634, or one of the next three); *Join by
    address* takes the host's address. Lobbies found on the local network are listed below the relay server: Cross joins one.
 2. The lobby: the grid of players with their cars, whether they are ready and their round trip; the race rules; your car;
-   and the session. The host chooses the course (every course of the disc, whatever your saved game has open), the laps,
+   and the session. The host chooses a disc course or an installed custom map, the laps,
    the Free roam, Fuel and Collisions options, the round-trip limit above which two cars drive through each other, tire wear,
    the boost for the cars behind, the car rules (a power limit, garage cars or not, and every car or each player's favorites
-   alone) and the allowed tires: any of the tire kinds, or one alone for everybody. Everyone else sees them.
+   alone) and the allowed tires: any of the tire kinds, or one alone for everybody. Everyone else sees them. A custom map
+   always uses Free roam; every guest must have the same bundle installed before readying up. A missing or different bundle
+   is identified in the lobby and prevents the host from starting; map files are not transferred.
 3. Your car: Cross on *Change car* opens the car picker; Left and Right step through your saved game's garage cars, which
    race with their parts, settings and condition. Then its color, its tires (Left and Right step through the kinds the car
    has that the host allows; a garage car keeps the tires it has), the transmission and the aids. While *Change car* is
@@ -446,10 +448,11 @@ Gran Turismo 4: Prologue has no such race. Leaving the lobby goes back to where 
    players' letters, the list at the right the order. A player whose connection goes leaves the race; the others race on.
 6. After the results everyone is back in the lobby for another race.
 
-**Free roam.** Before starting, the host turns on **Free roam** under Race Rules. A free-roam race has no lap or time limit,
-no finish condition, and no wrong-way indicator. The 10-second start hold is skipped, but the shared 1.5-second online
-countdown remains. Drive until you leave the room.
-In the race, reset tries to stand your car at a nearby clear road point. The teleport control opens a player picker: Up/Down
+**Free roam.** For a built-in course, the host turns on **Free roam** under Race Rules. Choosing a custom map turns it on
+automatically. A free-roam race has no lap or time limit, no finish condition, and no wrong-way indicator. The 10-second
+start hold is skipped, but the shared 1.5-second online countdown remains. Drive until you leave the room.
+In the race, reset tries to stand your car at a nearby clear road point on a GT4 course, or at the nearest valid spawn on a
+custom map. The teleport control opens a player picker: Up/Down
 selects, Cross confirms, and Triangle, Circle, or Start cancels. Teleport places your car at a clear road point behind or
 beside the selected player; their car does not move. Both actions stop your car for the relocation step. The defaults are F6
 (reset) and F7 (open the picker) on a keyboard, L3 and Select on a pad, and wheel buttons 10 and 11. Rebind them in Settings >

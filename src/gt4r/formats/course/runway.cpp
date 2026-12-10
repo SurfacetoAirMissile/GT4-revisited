@@ -220,6 +220,7 @@ bool Runway::height_at(float x, float z, float y_max, float& y, int* triangle) c
 }
 
 std::vector<std::pair<u32, u32>> Runway::wall_segments() const {
+    if (!wall_edges.empty()) return wall_edges;
     std::vector<std::pair<u32, u32>> out;
     const u32 n = u32(wall_vertices.size());
     for (u32 i = 0; i < n; ++i) {

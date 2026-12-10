@@ -10,6 +10,9 @@
 // first picture (the start's hold is left out then), `paint` the first car's paint, `laps` the
 // race's length, `limit` a time limit in seconds (no laps then), `penalty` an arcade race's penalty option (0 none, 1 the speed limit, 2 the pit lane) over its row, `auto_after` the step from which the computer drives the player's car, `qualify=1` a Free Qualify's practice of the field, `start` the start: 10 or 8 (a hold of so many seconds with the opening shots),
 // <seconds> (a plain hold), none, rolling, course (the course's own: race/start_rule.h); `view=tv` the course's replay cameras;
+// `freeroam=1` is a local built-in-course test with no hold, laps, time limit or finish.
+// `visual=<map-id>` draws an installed custom map's visual.glb as a test overlay; the built-in course still supplies physics.
+// `--custom-map <id|dir>` starts a one-car local free run using both files of a custom map bundle.
 // `eye=x:y:z:tx:ty:tz[:ux:uy:uz]` the view from that eye toward that point (with that up) through the view's own lens; `picture=b:c:s:w` the screen settings (a new game's 3:0:0:0); `driver=0` no drivers in the cars; (GT4R_DEMO_LOG=<n> logs a demonstration's car every n steps); `replay=N` drives
 // N steps unseen and plays them back through the replay cameras (`photo=1`: Select there opens the photo pause; `check=1` first
 // runs the replay unseen and checks every step's cars' places against the run's, with a log line); `bspec=1` a B-spec run, `pit=1` its car asked into the pits from the start (GT4R_HITCH=<ms>
@@ -234,6 +237,9 @@ struct Setup {
     std::string entries_file; // `entries=<path>`: the entries' equipment records and grid places from a file (a captured race's)
     int demo_skip = 0;       // its steps run unseen first (`skip`)
     bool solo = false;       // a run alone (a recorded free run's)
+    bool free_roam = false;  // `freeroam=1`: test the free-roam flow locally on a built-in course
+    std::string custom_map;  // `--custom-map` or `map=<id|dir>`: run on a custom bundle's road and scene
+    std::string custom_visual; // `visual=<map-id>`: draw a custom bundle's visual.glb over the test course
     int save_replay = 0; // `save=1`: the run `replay=N` drove saved as a replay file; `save=N`: the run at its step N
     bool photo_pause = false; // `photo=1`: Select in its replay opens the photo pause (as the Replay Theater's and the photo drive's)
     std::string race;     // `race=<label>`: the event (the car database's RACE row) the sequence runs
@@ -262,10 +268,17 @@ struct Setup {
     int auto_after = 0;                              // `auto_after=<steps>`: the computer takes the player's car from that step (checks)                      // `penalty=<0..2>`: the option over the event's row without the menus
 };
 
+bool free_roam_enabled(const Setup& setup) {
+    return setup.free_roam || (setup.online && setup.online->rules.free_roam);
+}
+
 // An online race's set-up: our car entry 0, the others in grid order, every car as its owner sent it on its place of the grid.
 void online_set_up(Setup& setup, const std::shared_ptr<const net::OnlineRace>& online) {
     setup.online = online;
     const net::OnlineRace& o = *online;
+    setup.custom_map = o.custom_map_id;
+    setup.course = o.custom_map_id.empty() ? o.course : o.custom_map_id;
+    setup.custom_visual.clear();
     setup.online_order = {size_t(o.ours)};
     for (size_t i = 0; i < o.cars.size(); ++i)
         if (int(i) != o.ours) setup.online_order.push_back(i);
@@ -287,12 +300,11 @@ void online_set_up(Setup& setup, const std::shared_ptr<const net::OnlineRace>& o
     }
 }
 
-Setup setup_from_env() {
+Setup setup_from_env(const App& app) {
     Setup s;
     const char* env = SDL_getenv("GT4R_RACE");
-    if (!env) return s;
-    s.scripted = true;
-    for (std::string_view kv : gt3r::split(env, ',')) {
+    if (env) s.scripted = true;
+    for (std::string_view kv : gt3r::split(std::string_view(env ? env : ""), ',')) {
         const size_t eq = kv.find('=');
         if (eq == std::string_view::npos) continue;
         const std::string k(gt3r::trim(kv.substr(0, eq))), v(gt3r::trim(kv.substr(eq + 1)));
@@ -324,6 +336,9 @@ Setup setup_from_env() {
             picture_settings(false).v = picture_settings(true).v = p;
         } else if (k == "bspec") s.bspec = v != "0";
         else if (k == "pit") s.pit = v != "0";
+        else if (k == "freeroam" || k == "free_roam") s.free_roam = v != "0";
+        else if (k == "custom_map" || k == "map") s.custom_map = v;
+        else if (k == "visual") s.custom_visual = v;
         else if (k == "mt") s.player.automatic = v == "0";
         else if (k == "asm") s.player.asm_on = v != "0";
         else if (k == "tcs") s.player.tcs_on = v != "0";
@@ -361,9 +376,20 @@ Setup setup_from_env() {
             else s.start = race::StartType::Given, s.start_seconds = std::clamp(std::atoi(v.c_str()), 0, 60);
         }
     }
+    if (!app.custom_map().empty()) s.custom_map = app.custom_map(), s.scripted = true;
+    if (!s.custom_map.empty()) {
+        s.course.clear();
+        s.custom_visual.clear();
+        s.free_roam = true;
+        s.cars = 1;
+        s.opponents.clear();
+        s.laps = s.limit_seconds = 0;
+        s.start = race::StartType::None, s.start_given = true;
+    }
     // (A run driven unseen for its replay: the computer drivers drive the player's car too, not the
     // simple driver.)
     if (s.replay > 0) s.auto_drive = true;
+    if (s.free_roam) s.laps = s.limit_seconds = 0, s.start = race::StartType::None, s.start_given = true;
     return s;
 }
 
@@ -828,6 +854,9 @@ public:
             if (cars[i].label == setup.car || cars[i].model == setup.car) first = i;
         WorldSetup ws;
         ws.course = setup.course;
+        ws.custom_map = setup.custom_map;
+        if (setup.online) ws.custom_map_hash = setup.online->bundle_hash;
+        ws.custom_visual = setup.custom_visual;
         ws.smoke = setup.smoke, ws.reflection = setup.reflection, ws.drivers = setup.drivers, ws.rail = setup.rail;
         ws.computer_player = setup.auto_drive;
         ws.conductor = setup.conductor, ws.section = setup.rules.section;
@@ -898,6 +927,7 @@ public:
             ws = setup.world_record->setup, ws.playlist = std::move(playlist);
         }
         world_ = std::make_unique<RaceWorld>(app, ws);
+        if (!setup_.custom_map.empty()) setup_.course = world_->setup().course;
         world_->check_steps(setup.check_replay);
         world_->set_player(setup.player);
         inputs_.resize(size_t(setup.cars));
@@ -1001,7 +1031,7 @@ public:
         fs.start = setup_.skip > 0 ? race::StartType::None : setup_.start;
         fs.start_seconds = setup_.start_seconds;
         fs.laps = setup_.laps;
-        fs.free_roam = setup_.online && setup_.online->rules.free_roam;
+        fs.free_roam = free_roam_enabled(setup_);
         fs.limit_ms = setup_.online || setup_.conductor != race::Conductor::Other ? 0 : race::row_time_limit_ms(setup_.event_row);
         if (setup_.limit_seconds > 0) fs.limit_ms = s64(setup_.limit_seconds) * 1000;
         fs.player = 0;
@@ -3722,6 +3752,16 @@ public:
         wrong_prev_ = world_->cars()[0].course_v, wrong_way_ = false;
         return true;
     }
+    bool reset_custom_player() {
+        if (!world_->has_custom_map() || !world_->reset_custom_car(0)) return false;
+        flow_.rebase(0, world_->cars()[0].course_v);
+        camera_.reset(world_->cars()[0]);
+        replay_camera_.reset();
+        keep_previous();
+        view_cut_ = true;
+        wrong_prev_ = world_->cars()[0].course_v, wrong_way_ = false;
+        return true;
+    }
     bool spawn_online_car(size_t car) {
         sim::Session* session = world_->session();
         if (!session || car >= world_->car_count()) return false;
@@ -3767,6 +3807,26 @@ public:
                 place.heading = heading;
                 if (try_place(place)) return true;
             }
+        }
+        if (world_->has_custom_map() && !road.grid.empty()) {
+            const auto& entries = world_->setup().entries;
+            const int seat = car < entries.size() ? std::max(0, entries[car].grid_place) : int(car);
+            const int ring = seat / int(road.grid.size());
+            const float distance = 7.0f * float(1 + ring / 2);
+            const float side = (seat & 1) ? -distance : distance;
+            const course::Runway::Place& origin = road.grid[size_t(seat) % road.grid.size()];
+            course::Runway::Place offset = origin;
+            offset.pos.x += std::cos(origin.heading) * side;
+            offset.pos.z -= std::sin(origin.heading) * side;
+            if (try_place(offset)) return true;
+            offset = origin;
+            offset.pos.x += std::sin(origin.heading) * distance;
+            offset.pos.z += std::cos(origin.heading) * distance;
+            if (try_place(offset)) return true;
+            offset = origin;
+            offset.pos.x -= std::sin(origin.heading) * distance;
+            offset.pos.z -= std::cos(origin.heading) * distance;
+            if (try_place(offset)) return true;
         }
         return false;
     }
@@ -4121,12 +4181,20 @@ private:
 class RaceScreen : public Screen {
 public:
     // (`env`: a race without the menus takes GT4R_RACE's set-up)
-    explicit RaceScreen(App& app, const RaceStart* chosen = nullptr, bool env = true) : setup_(chosen || !env ? Setup{} : setup_from_env()), app_(app) {
+    explicit RaceScreen(App& app, const RaceStart* chosen = nullptr, bool env = true)
+        : setup_(chosen || !env ? Setup{} : setup_from_env(app)), app_(app) {
         wheel_ = input::WheelSettings::load(app.config());
         if (chosen) {
-            setup_.course = chosen->course, setup_.car = chosen->car;
+            setup_.course = chosen->custom_map.empty() ? chosen->course : std::string();
+            setup_.custom_map = chosen->custom_map, setup_.car = chosen->car;
             setup_.paint = u32(std::max(0, chosen->paint));
             setup_.cars = std::clamp(chosen->cars, 1, 16), setup_.laps = db::event_laps(chosen->laps);
+            if (!setup_.custom_map.empty()) {
+                setup_.free_roam = true;
+                setup_.cars = 1, setup_.laps = setup_.limit_seconds = 0;
+                setup_.start = race::StartType::None, setup_.start_given = true;
+                setup_.opponents.clear();
+            }
             setup_.scripted = true;
             from_menus_ = true;
             online_game_ = chosen->online_game;
@@ -4136,7 +4204,7 @@ public:
             menus_ = chosen->menus, sequence_ = chosen->sequence, attract_ = chosen->attract;
             setup_.sequence = chosen->sequence;
             if (chosen->online) {
-                const Setup env = setup_from_env(); // (a scripted run: `drive`, `view`, `skip`, `hud`, `pit`)
+                const Setup env = setup_from_env(app); // (a scripted run: `drive`, `view`, `skip`, `hud`, `pit`)
                 setup_.auto_drive = setup_.auto_drive || env.auto_drive, setup_.view = env.view, setup_.hud = env.hud, setup_.pit = env.pit;
                 online_set_up(setup_, chosen->online);
                 setup_.options = chosen->options;
@@ -4194,7 +4262,7 @@ public:
                     if (laps > 0) setup_.laps = db::event_laps(laps);
                 }
             }
-            setup_.course_start = !setup_.online;
+            setup_.course_start = !setup_.online && setup_.custom_map.empty();
             if (setup_.online) {
                 // The LAN race: a standing start from the grid with the 10 s hold whatever the course's start code (RACE row
                 // sample_entry_1, its start type +0x40 = 2: docs/specs/net.md "Race"), that row its event. A free roam starts
@@ -4213,7 +4281,7 @@ public:
             }
             // A reversed layout is its own course file (crs/r_<name>); one the disc does not have is
             // driven forward.
-            if (!app.vfs()->exists("crs/" + setup_.course) && setup_.course.rfind("r_", 0) == 0) {
+            if (setup_.custom_map.empty() && !app.vfs()->exists("crs/" + setup_.course) && setup_.course.rfind("r_", 0) == 0) {
                 LOG_WARN("Drive: the disc has no reversed layout crs/%s: the course is driven forward", setup_.course.c_str());
                 setup_.course = setup_.course.substr(2);
             }
@@ -4230,7 +4298,7 @@ public:
         // A race of the menus (or `start=course`): the start the course's start code gives, rolling
         // at the program's speed, else a standing start whose hold the event's row gives (start).
         if (!setup_.start_given && !setup_.sequence.empty()) setup_.course_start = true;
-        apply_course_start(app, setup_, setup_.course_start);
+        if (setup_.custom_map.empty()) apply_course_start(app, setup_, setup_.course_start);
         // The photo drive's race has no number of laps: its display shows the lap alone (✔ the original's GT mode photo drive at
         // Tsukuba: "Lap 1", the position, the lap clock, the best and last lap), and no count ends it.
         if (setup_.sequence == "photo_drive") setup_.laps = 0;
@@ -4989,7 +5057,9 @@ public:
         }
         if (setup_.save_replay > 1 && race_->run_steps() >= size_t(setup_.save_replay)) setup_.save_replay = 0, save_replay(app);
         const bool pit_menu = update_pit_menu(app, m, dt);
-        const bool free_roam_controls = online_ && setup_.online && setup_.online->rules.free_roam && !race_->watched() && !race_->viewing();
+        const bool online_free_roam_controls = online_ && setup_.online && setup_.online->rules.free_roam;
+        const bool custom_map_controls = race_->world().has_custom_map() && free_roam_enabled(setup_);
+        const bool free_roam_controls = (online_free_roam_controls || custom_map_controls) && !race_->watched() && !race_->viewing();
         const bool picker_was_open = teleport_picker_open_;
         bool free_roam_relocated = false;
         if (!free_roam_controls || pit_menu) teleport_picker_open_ = false;
@@ -5009,7 +5079,7 @@ public:
                     free_roam_relocated = true;
                     race_->post_notice("Reset to the road");
                 } else race_->post_notice("No clear road point found nearby");
-            } else if (teleport_pressed) {
+            } else if (teleport_pressed && online_free_roam_controls) {
                 open_teleport_picker();
             }
         }
@@ -5245,8 +5315,9 @@ public:
                 hud_state_.show_map = d.map, hud_state_.show_time = d.time, hud_state_.show_lap = d.lap;
                 hud_state_.show_position = d.position, hud_state_.show_meter = d.meter, hud_state_.show_car_name = d.car_name;
                 // A free roam has no lap and no place to count (docs/freeroam/README.md, Stage 1, step 4); the other parts stay as the options set them.
-                const bool free_roam = setup_.online && setup_.online->rules.free_roam;
+                const bool free_roam = free_roam_enabled(setup_);
                 if (free_roam) hud_state_.show_lap = false, hud_state_.show_position = false;
+                if (race_->world().has_custom_map()) hud_state_.show_lap_records = false;
                 if (free_roam && app.config().get("online", "minimal_hud").value_or("0") == "1") {
                     hud_state_.show_map = true, hud_state_.show_time = false, hud_state_.show_lap = false;
                     hud_state_.show_position = false, hud_state_.show_meter = true, hud_state_.show_car_name = false;
@@ -6428,7 +6499,9 @@ private:
     }
 
     bool reset_free_roam_car() {
-        if (!race_ || !setup_.online || !setup_.online->rules.free_roam) return false;
+        if (!race_) return false;
+        if (race_->world().has_custom_map()) return race_->reset_custom_player();
+        if (!setup_.online || !setup_.online->rules.free_roam) return false;
         sim::Session* session = race_->world().session();
         const std::span<const race::CarState> cars = race_->shown();
         if (!session || cars.empty()) return false;
@@ -7873,6 +7946,8 @@ private:
                 std::vector<std::string> names;
                 for (const net::NetRace::Standing& c : online_->standings()) names.push_back(c.player);
                 race_->set_player_names(std::move(names));
+                if (!setup_.online->custom_map_id.empty() && setup_.online->rules.free_roam && !race_->spawn_online_car(0))
+                    race_->post_notice("No clear custom-map spawn was found for your car");
             }
             if (setup_.bspec) spectator_ = true;
             hud_ = std::make_unique<RaceHud>(app, race_->course().section(course::kSlotMiniMap));
@@ -8011,7 +8086,7 @@ private:
     // A plain read-out until the game's own race display is drawn.
     void draw_overlay(Ui& ui) {
         const race::CarState& s = race_->player();
-        const bool free_roam = setup_.online && setup_.online->rules.free_roam;
+        const bool free_roam = free_roam_enabled(setup_);
         const bool minimal_hud = free_roam && app_.config().get("online", "minimal_hud").value_or("0") == "1";
         char line[160];
         if (free_roam)

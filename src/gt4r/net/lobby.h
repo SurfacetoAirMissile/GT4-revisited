@@ -54,6 +54,9 @@ struct Member {
     u16 sync = 0;         // the round whose barrier (enterNetSync) it entered
     u16 ended = 0;        // the round whose menus it ended (raceMenuEnd)
     std::optional<CarChoice> choice; // the car it races
+    std::string custom_map_id;       // host's selected map; guests may leave this empty
+    std::string bundle_hash;         // selected map's SHA-256, lowercase hex
+    std::string map_ack_hash;        // this machine's installed copy of the host's selected map
     // The host's own:
     u16 round = 1;        // the races of this session so far, + 1
     bool closed = false;  // setGameClosed
@@ -101,6 +104,8 @@ public:
     void refresh_car_records() { refresh(); }
     // Decode and validate one player's current car record for the running race.
     std::optional<RaceCar> race_car(u8 id, const std::string& course, std::string* why = nullptr);
+    // Why this player cannot use the host's selected custom map ("": built-in course or a matching bundle).
+    std::string map_problem(int index) const;
     // Publish a changed local car record without leaving the running session.
     void change_running_car(const CarChoice& choice);
     // The records changed since the last call (raceMenuChanged 0x1F7520).
@@ -126,6 +131,8 @@ public:
     std::function<std::string(const CarChoice&, const LobbyLimits&)> check_car;
     std::function<std::optional<sim::Equipment>(const CarChoice&, const std::string& course)> build_car;
     std::function<std::optional<CarPerformance>(const CarChoice&, const std::string& course)> performance_of;
+    // Validate a custom map after Load arrives, before the race takes ownership of the session.
+    std::function<std::string(const std::string& id, const std::string& bundle_hash)> verify_custom_map;
     // The car's tire kinds on a paved course, front and rear (-1: none), and the kinds it can be put on (CarBuilder's).
     std::function<std::array<int, 2>(const CarChoice&)> tires_of;
     std::function<std::vector<int>(const CarChoice&)> tire_choices;

@@ -46,28 +46,23 @@ recipes. Every external build reads directly from the user's local installation.
 
 Both paths produce the same self-contained directory loaded by GT4R at runtime:
 
-- `map.json`
-  - `id`, `name`, `version`
-  - `collision_hash`: SHA-256 of `collision.glb` (used by multiplayer rooms to verify matching
-    physics geometry)
-  - `spawns`: array of `{ pos: [x, y, z], heading: radians }` (maps to `Runway::grid`)
-  - `walls`: array of closed or open 2D/3D polylines (`[[x, y, z], ...]`) converted to
-    `Runway::wall_vertices` and wall chains
-  - `reset_y`: optional height threshold (e.g. deep water or fall-off) that respawns the car
-    at the nearest spawn point
-  - `sky`: sun direction, ambient/sun color, fog start/end
-  - `materials`: mapping from collision mesh material names to GT4 surface IDs (`0..23`) and
-    wet flag (`kind` bit 1)
+- `map.json` — the version 1 schema in [MAP_BUNDLE.md](MAP_BUNDLE.md), including spawns, walls,
+  reset height, lighting/fog, and material-to-surface mappings.
 - `collision.glb`
   - Single drivable triangle mesh in Y-up meters, right-handed coordinates matching GT4's road
     frame.
   - Material names on submeshes/primitives identify the GT4 surface type (asphalt, dirt,
     gravel, grass, snow, cobble, wet variants).
-  - Kept within `Runway`'s `u16` index budget (≤ 65,535 vertices and ≤ 65,535 triangles) unless
-    `Runway` / `RoadGround` is extended to `u32`.
+  - Kept within `Runway`'s current `u16` index budget (≤ 65,535 vertices and ≤ 65,535 triangles).
+  - `map.json`'s `collision_hash` is the lowercase SHA-256 of this file.
 - `visual.glb`
-  - Chunked renderable geometry and textures for `CustomScene` (drawn alongside `CourseScene`
-    in `src/gt4r/app/screen_race.cpp`).
+  - Chunked renderable geometry and embedded textures for the custom scene renderer, drawn
+    alongside the existing course scene.
+
+GT4R discovers immediate subdirectories of `<data folder>/maps/`. It validates `map.json`, checks
+the required GLB container headers and the collision hash, and calculates a bundle hash over the
+exact bytes of all three files. The bundle hash will let online rooms reject clients with a
+different installed map.
 
 ---
 
@@ -136,7 +131,7 @@ gt4r-mapbuild --game-dir "C:\...\steamapps\common\ARK" \
    - Convert UE coordinates (Z-up, centimeters) to GT4 coordinates (Y-up, meters: divide by 100,
      swap Y/Z, fix handedness).
    - Group terrain tiles and remaining static props into spatial chunks (e.g. 256 m × 256 m),
-     convert textures to PNG/WebP, and bake simple vertex lighting if desired.
+     embed PNG textures, and bake simple vertex lighting if desired.
 5. **Build collision mesh (`collision.glb`)**:
    - Extract the landscape heightmap + drivable static meshes (bridges, ruins, flat rocks).
    - Decimate flat areas aggressively while preserving hills, beaches, and trails so the total
@@ -148,8 +143,8 @@ gt4r-mapbuild --game-dir "C:\...\steamapps\common\ARK" \
 6. **Merge original overlays**:
    - Append any original ramps, barriers, or props shipped alongside `recipe.json` into both
      `visual.glb` and `collision.glb`.
-7. **Write bundle**: Emit `map.json`, `collision.glb`, `visual.glb`, and deterministic
-   `collision_hash`.
+ 7. **Write bundle**: Emit `map.json`, `collision.glb`, and `visual.glb`; write `collision_hash`
+    as the SHA-256 of `collision.glb`. GT4R calculates `bundle_hash` when it discovers the bundle.
 
 ---
 
@@ -231,15 +226,20 @@ Example structure for an external map recipe:
 
 ---
 
-## 6. Multiplayer Compatibility
+## 6. Multiplayer Compatibility — implemented
 
 When hosting a free-roam session on a custom map:
 
-- The room header advertises `map.id`, `map.version`, and `map.collision_hash`.
-- Clients verify they have a local bundle matching `map.id` and `collision_hash`.
-- Because `gt4r-mapbuild` is deterministic on the collision mesh, two players running the same
-  `recipe.json` against their own local installs get identical ground heights, surface grip,
-  and wall collisions—even if visual quality settings or texture compression differ.
+- The online lobby advertises the custom map ID and discovered `bundle_hash` in the host's member
+  record, and uses a namespaced `gt4r-map:<id>` session course identity.
+- Guests report their installed bundle hash. A missing or mismatched bundle blocks readiness and
+  the host's start; each copy verifies the full bundle again when the race loads. `collision_hash`
+  remains a separate check for the collision file itself.
+- Because `bundle_hash` includes `visual.glb`, visual quality settings and texture compression must
+  also match for this strict bundle check. A future protocol can separate physics compatibility
+  from visual compatibility if different visual builds need to share a room.
+- Custom maps use the existing free-roam room flow, including join-in-progress and live garage car
+  swaps. Map files are not transferred through the session.
 
 ---
 

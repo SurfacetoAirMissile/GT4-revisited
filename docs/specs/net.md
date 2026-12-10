@@ -427,14 +427,18 @@ the menu's small car icons; it shows the car's default paint, including for a ga
   player is ready in this round and every car races on every machine (`Lobby::waiting_for`, `car_problem`). After a race
   everyone is back in the lobby, nobody ready (`Lobby::end_race`, `enter_sync`: the round the records belong to).
 - **The host's settings** in its record: the course (every course of the disc's lists that has a course file, Quick race's
-  Arcade list, whatever the saved game has open), the laps, the round trip above which two cars do not touch, tire wear, the
+  Arcade list, whatever the saved game has open, or an installed custom map), the laps, the round trip above which two cars do not touch, tire wear, the
   boost for the cars behind, the room's free roam, fuel and collisions options (`net::RaceRules`; the rules' bytes follow the
   car: u8 'T' and the tire rule, then u8 'F' and a flags byte, 1 free roam, 2 fuel, 4 collisions; a record without them reads
   as no free roam, fuel and collisions on), and which cars may race (`net::LobbyLimits`: a power limit, the car's as it
   races; garage cars or cars as sold; every car or each player's favorites; the tire kinds allowed, both axles' kinds as
   the car races on a paved course, a mask of the kinds 0 .. 12 named by the race's words `Tire_00` .. `Tire_12`). The tire
   rule follows the rest of the host's record (`u8 'T'`, u16 the mask), only when it is not every kind: a reader that knows
-  none stops before it (the car's own reader takes a byte past the car only when it is `'P'`).
+  none stops before it (the car's own reader takes a byte past the car only when it is `'P'`). A custom map follows the
+  room rules as `u8 'M'`, then the host's map ID, bundle hash, and this member's installed-map hash as length-prefixed strings.
+  Selecting a custom map forces the free-roam rule. Guests report an empty installed-map hash when the map is missing or
+  invalid. The session course string is namespaced as `gt4r-map:<id>`; the lobby checks hashes before readiness and the
+  host's start, and each copy verifies again at Load before building the race. Map files are not sent over the session.
 - **Each player's car**: a disc car from the app's car picker (`app/car_picker.h`; with the favorites rule, the player's
   favorites alone) in a paint of the car's, or a garage car of the saved game with its parts, settings and condition
   (`menu::garage_choices`); its gearbox and aids, and the game's steering aids (`menu::driving_aids`). An arcade car's

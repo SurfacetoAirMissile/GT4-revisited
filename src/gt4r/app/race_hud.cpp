@@ -833,16 +833,18 @@ void RaceHud::Impl::draw_top(const HudState& s) {
         draw_picture(watch, {left - 8 - watch.w, float(p->y) + 7 - watch.h, watch.w, watch.h}, kNeutral, o);
     }
     const bool with_total = cur == &total; // (0x3A2480: "Total Time" over the race's time, "Best Lap" over the best lap)
-    if (const DisplayPlace* p = cur->find(element::kBestWord); p && s.show_time) draw_at(s.bspec || with_total ? "JP/total_time" : "JP/best_time", *p, kNeutral, o);
+    if (const DisplayPlace* p = cur->find(element::kBestWord); p && s.show_time && s.show_lap_records)
+        draw_at(s.bspec || with_total ? "JP/total_time" : "JP/best_time", *p, kNeutral, o);
     if (const DisplayPlace* p = cur->find(element::kTotalTime); p && s.show_time)
         draw_text(times, race::place_x(*p, true), float(p->y), kCentered | kPlain, kTextGray, o, race::format_total_time(s.total_ms));
-    if (const DisplayPlace* p = cur->find(element::kBestTime); p && s.show_time)
+    if (const DisplayPlace* p = cur->find(element::kBestTime); p && s.show_time && s.show_lap_records)
         draw_text(times, race::place_x(*p, true), float(p->y), kCentered | kPlain, kTextGray, o, race::format_lap_time(s.best_ms));
     if (s.license && s.show_time) {
         draw_targets(s);
     } else {
-        if (const DisplayPlace* p = cur->find(element::kLastWord); p && s.show_time) draw_at(with_total ? "JP/best_time" : "JP/last_time", *p, kNeutral, o);
-        if (const DisplayPlace* p = cur->find(element::kLastTime); p && s.show_time)
+        if (const DisplayPlace* p = cur->find(element::kLastWord); p && s.show_time && s.show_lap_records)
+            draw_at(with_total ? "JP/best_time" : "JP/last_time", *p, kNeutral, o);
+        if (const DisplayPlace* p = cur->find(element::kLastTime); p && s.show_time && s.show_lap_records)
             draw_text(times, race::place_x(*p, true), float(p->y), kCentered | kPlain, kTextGray, o, race::format_lap_time(s.last_ms));
     }
     {

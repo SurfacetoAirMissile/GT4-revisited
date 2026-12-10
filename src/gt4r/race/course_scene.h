@@ -23,6 +23,7 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace gt4r::race {
@@ -34,6 +35,8 @@ public:
     // Builds the models from a course file's bytes; `section` the race's road section (a license test's, a mission's: its own
     // cones and gates are placed too), -1 none. Throws FormatError.
     CourseScene(render::GpuContext& ctx, ByteSpan course_file, const std::string& name, int section = -1);
+    // A custom map has its own renderer and road, with no disc-course sections or course effects.
+    explicit CourseScene(course::Runway road) : road_(std::move(road)) {}
     ~CourseScene();
 
     // A race's view, its mirror; a split screen's half and its mirror (their own lists: slots 4 and 7); the race view with

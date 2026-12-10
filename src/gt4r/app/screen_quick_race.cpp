@@ -29,6 +29,7 @@
 #include "gt4r/app/app.h"
 #include "gt4r/app/car_picker.h"
 #include "gt4r/app/page.h"
+#include "gt4r/freeroam/map_bundle.h"
 
 #include "base/log.h"
 #include "gt4r/formats/db/race_events.h"
@@ -56,7 +57,7 @@ namespace {
 
 using script::Value;
 
-enum class Kind { Event, License, Mission, Arcade };
+enum class Kind { Event, License, Mission, Arcade, CustomMap };
 
 struct QuickEvent {
     std::string id;       // [quickrace] event: the race's label, or "arcade:<course>"
@@ -66,6 +67,8 @@ struct QuickEvent {
     std::string course_name;
     Kind kind = Kind::Event;
     int laps = 0, grid = 0; // the event row's (0: none)
+    std::string custom_map;
+    std::string error;
 };
 
 struct Category {
@@ -159,6 +162,7 @@ public:
         cars_ = CarCatalog::of(app);
         if (prologue_) read_prologue(app);
         else read_events(app);
+        read_custom_maps(app);
         // The last choices.
         car_.label = config_get(app, "car");
         car_.paint = config_int(app, "paint", 0);
@@ -234,9 +238,10 @@ public:
         const QuickEvent* e = shown_event(p);
         if (e) {
             line(e->name);
-            line(e->course_name, colors::kDim);
+            line(e->kind == Kind::CustomMap ? "Custom environment" : e->course_name, colors::kDim);
             if (e->kind == Kind::Event && e->laps > 0) line(std::to_string(e->laps) + (e->laps == 1 ? " lap" : " laps"), colors::kDim);
             if (e->kind == Kind::Event && e->grid > 1) line(std::to_string(e->grid - 1) + " opponents", colors::kDim);
+            if (e->kind == Kind::CustomMap && !e->error.empty()) line(e->error, colors::kBad);
             y += 8;
         }
         if (p.kind == Page::Custom) {
@@ -250,7 +255,12 @@ public:
         } else if (p.kind == Page::Top)
             line("Any event of the game with any car. Nothing is unlocked and nothing is saved to your game.", colors::kDim);
         if (p.kind == Page::Setup) {
-            line("The event's entry rules are not asked for. The results are not kept in your game.", colors::kDim);
+            if (e && e->kind == Kind::CustomMap) {
+                line("Local Free Run: one car, no laps or finish.", colors::kDim);
+                line("Uses the map's collision road and visual scene.", colors::kDim);
+            } else {
+                line("The event's entry rules are not asked for. The results are not kept in your game.", colors::kDim);
+            }
         }
         if (!error_.empty()) y += 8, line(error_, colors::kBad);
         const std::string hint = p.rows.hint();
@@ -379,6 +389,21 @@ private:
         LOG_INFO("Quick race: %zu events in %zu lists", events_.size(), categories_.size());
     }
 
+    void read_custom_maps(App& app) {
+        Category cat{"Custom maps", "Arcade & Free Run", {}};
+        for (const freeroam::MapBundle& map : freeroam::discover_maps(app.data_dir())) {
+            QuickEvent q;
+            q.kind = Kind::CustomMap;
+            q.id = "map:" + map.id;
+            q.custom_map = map.id;
+            q.name = map.name.empty() ? map.id : map.name;
+            q.error = map.error;
+            cat.events.push_back(events_.size());
+            events_.push_back(std::move(q));
+        }
+        if (!cat.events.empty()) categories_.push_back(std::move(cat));
+    }
+
     // ---- Pages ---------------------------------------------------------------------------------------------------------
     std::string title(const Page& p) const {
         if (p.kind == Page::List) return categories_[p.category].group + ": " + categories_[p.category].title;
@@ -429,7 +454,7 @@ private:
         if (p.kind == Page::List) {
             for (size_t k : categories_[p.category].events) {
                 const QuickEvent& e = events_[k];
-                r.action(e.name, e.kind == Kind::Arcade || e.name.find(e.course_name) != std::string::npos ? std::string() : e.course_name, "set it up", [this, k] {
+                r.action(e.name, e.kind == Kind::Arcade || e.kind == Kind::CustomMap || e.name.find(e.course_name) != std::string::npos ? std::string() : e.course_name, "set it up", [this, k] {
                     go_ = [this, k] { event_ = int(k), open_setup(); };
                 });
             }
@@ -452,7 +477,7 @@ private:
         // The setup.
         if (event_ < 0) return;
         const QuickEvent& e = events_[size_t(event_)];
-        r.info("Course", e.course_name);
+        r.info(e.kind == Kind::CustomMap ? "Map" : "Course", e.kind == Kind::CustomMap ? e.name : e.course_name);
         r.action("Car", cars_->name(car_.label), "choose another", [this] {
             go_ = [this] {
                 CarPickerOptions o;
@@ -468,6 +493,14 @@ private:
             r.choice("Color", names, size_t(std::clamp(car_.paint, 0, int(names.size()) - 1)), [this](size_t i) { car_.paint = int(i), keep(); });
         }
         r.choice("Transmission", {"Automatic", "Manual"}, manual_ ? 1 : 0, [this](size_t i) { manual_ = i == 1, keep(); });
+        if (e.kind == Kind::CustomMap) {
+            if (!e.error.empty()) r.info("Unavailable", e.error);
+            else {
+                r.info("Mode", "Free Run");
+                r.action("Start", "", "start the free run", [this] { go_ = [this] { start(app_); }; });
+            }
+            return;
+        }
         if (e.kind == Kind::Arcade && prologue_) {
             r.choice("Difficulty", {"1", "2", "3"}, size_t(std::clamp(level_, 0, 2)), [this](size_t i) { level_ = int(i), keep(); });
             std::vector<std::string> laps{"The race's"};
@@ -846,14 +879,32 @@ private:
     void build_ahead(App& app) {
         if (event_ < 0) return;
         const QuickEvent& e = events_[size_t(event_)];
-        if (e.kind == Kind::Mission || (e.kind == Kind::License && !free_run_)) return;
+        if (e.kind == Kind::Mission || e.kind == Kind::CustomMap || (e.kind == Kind::License && !free_run_)) return;
         app.course_ahead().want(app.vfs(), app.gpu(), e.course);
     }
 
     void start(App& app) {
         if (event_ < 0) return;
-        build_ahead(app);
         const QuickEvent& e = events_[size_t(event_)];
+        if (e.kind == Kind::CustomMap) {
+            if (!e.error.empty()) {
+                error_ = e.error;
+                return;
+            }
+            RaceStart start;
+            start.custom_map = e.custom_map;
+            start.car = car_.label, start.paint = car_.paint, start.cars = 1, start.laps = 0;
+            start.sequence = "freerun";
+            try {
+                app.push(make_race_screen(app, start));
+                error_.clear();
+            } catch (const std::exception& ex) {
+                error_ = std::string("The custom map could not be started: ") + ex.what();
+                LOG_WARN("Quick race: %s", error_.c_str());
+            }
+            return;
+        }
+        build_ahead(app);
         try {
             std::unique_ptr<menu::Runtime> rt = new_menus(app);
             menu::GameState& g = rt->game();

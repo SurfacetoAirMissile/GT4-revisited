@@ -166,6 +166,32 @@ TEST(net_lobby_room_rules) {
     }
 }
 
+TEST(net_lobby_custom_map_records) {
+    net::Member m;
+    m.account = "Host", m.course = net::custom_map_course("test_playground");
+    m.custom_map_id = "test_playground";
+    m.bundle_hash = std::string(64, 'a');
+    m.map_ack_hash = m.bundle_hash;
+    m.rules.free_roam = true;
+    const Bytes encoded = net::encode_member(m, true);
+    const std::optional<net::Member> decoded = net::decode_member(encoded);
+    CHECK(decoded && *decoded == m && decoded->custom_map_id == m.custom_map_id && decoded->bundle_hash == m.bundle_hash &&
+          decoded->map_ack_hash == m.bundle_hash);
+
+    net::Member guest;
+    guest.account = "Guest", guest.choice = some_choice(), guest.map_ack_hash = m.bundle_hash;
+    const std::optional<net::Member> guest_back = net::decode_member(net::encode_member(guest, false));
+    CHECK(guest_back && guest_back->custom_map_id.empty() && guest_back->bundle_hash.empty() && guest_back->map_ack_hash == m.bundle_hash);
+
+    // Older host records have no map extension and decode as a built-in-course room.
+    const Bytes old(encoded.begin(), encoded.end() - 4 - m.custom_map_id.size() - m.bundle_hash.size() * 2);
+    const std::optional<net::Member> old_back = net::decode_member(old);
+    CHECK(old_back && old_back->custom_map_id.empty() && old_back->bundle_hash.empty() && old_back->map_ack_hash.empty());
+    CHECK(!net::custom_map_course_id("tsukuba", m.custom_map_id));
+    std::string id;
+    CHECK(net::custom_map_course_id(net::custom_map_course("test_playground"), id) && id == "test_playground");
+}
+
 TEST(net_lobby_conditions) {
     Pair p;
     CHECK(p.ok);
@@ -248,6 +274,76 @@ TEST(net_lobby_conditions) {
     a.change([](net::Member& m) { m.choice = some_choice("nsx_r_02"), m.sequence = 8; });
     CHECK(pump({&p.a, &p.b}, [&] { return a.count() == 2 && a.member(1).sequence == 8 && a.member(1).choice && b.heard(0); }));
     CHECK(pump({&p.a, &p.b}, [&] { return b.mine().sync == 2 && a.member(1).sync == 2 && a.waiting_for().empty(); }));
+}
+
+TEST(net_lobby_custom_map_sync) {
+    Pair p;
+    CHECK(p.ok);
+    if (!p.ok) return;
+    net::Lobby& host = p.a.lobby;
+    net::Lobby& guest = p.b.lobby;
+    const std::string id = "test_playground", hash(64, 'b');
+    const std::string course = net::custom_map_course(id);
+    const std::string wrong_hash(64, 'c');
+    host.check_car = guest.check_car = [](const net::CarChoice&, const net::LobbyLimits&) { return std::string(); };
+    host.build_car = guest.build_car = [](const net::CarChoice&, const std::string&) { return std::optional<sim::Equipment>(sim::Equipment{}); };
+    host.verify_custom_map = guest.verify_custom_map = [=](const std::string& map_id, const std::string& map_hash) {
+        return map_id == id && map_hash == hash ? std::string() : std::string("the bundle does not match");
+    };
+    host.enter_sync();
+    guest.enter_sync();
+    CHECK(pump({&p.a, &p.b}, [&] { return host.synced() && guest.synced(); }));
+    host.change([&](net::Member& m) {
+        m.rules.free_roam = true;
+        m.custom_map_id = id, m.bundle_hash = hash, m.map_ack_hash = hash;
+        m.choice = some_choice("nsx_r_02"), m.sequence = 8;
+    });
+    guest.change([&](net::Member& m) { m.map_ack_hash.clear(), m.choice = some_choice("gto_90"), m.sequence = 8; });
+    host.want_race(course);
+    CHECK(pump({&p.a, &p.b}, [&] { return host.heard(1) && host.member(1).choice.has_value(); }));
+    CHECK(host.waiting_for().find("missing custom map test_playground") != std::string::npos);
+
+    guest.change([&](net::Member& m) { m.map_ack_hash = wrong_hash; });
+    CHECK(pump({&p.a, &p.b}, [&] { return host.member(1).map_ack_hash == wrong_hash; }));
+    CHECK(host.waiting_for().find("custom map test_playground does not match") != std::string::npos);
+
+    guest.change([&](net::Member& m) { m.map_ack_hash = hash; });
+    CHECK(pump({&p.a, &p.b}, [&] { return host.member(1).map_ack_hash == hash; }));
+    std::optional<net::OnlineRace> a, b;
+    CHECK(pump({&p.a, &p.b}, [&] {
+        if (!a) a = host.take_race();
+        if (!b) b = guest.take_race();
+        return a && b;
+    }));
+    CHECK(a && b && a->course == course && b->course == course && a->custom_map_id == id && b->custom_map_id == id &&
+          a->bundle_hash == hash && b->bundle_hash == hash && a->rules.free_roam && b->rules.free_roam);
+}
+
+TEST(net_lobby_custom_map_load_rejects_changed_bundle) {
+    Pair p;
+    CHECK(p.ok);
+    if (!p.ok) return;
+    net::Lobby& host = p.a.lobby;
+    net::Lobby& guest = p.b.lobby;
+    const std::string id = "test_playground", hash(64, 'd');
+    const std::string course = net::custom_map_course(id);
+    host.check_car = guest.check_car = [](const net::CarChoice&, const net::LobbyLimits&) { return std::string(); };
+    host.build_car = guest.build_car = [](const net::CarChoice&, const std::string&) { return std::optional<sim::Equipment>(sim::Equipment{}); };
+    host.verify_custom_map = [](const std::string&, const std::string&) { return std::string(); };
+    guest.verify_custom_map = [](const std::string&, const std::string&) { return std::string("custom map changed after readiness"); };
+    host.enter_sync();
+    guest.enter_sync();
+    CHECK(pump({&p.a, &p.b}, [&] { return host.synced() && guest.synced(); }));
+    host.change([&](net::Member& m) {
+        m.rules.free_roam = true;
+        m.custom_map_id = id, m.bundle_hash = hash, m.map_ack_hash = hash;
+        m.choice = some_choice("nsx_r_02"), m.sequence = 8;
+    });
+    guest.change([&](net::Member& m) { m.map_ack_hash = hash, m.choice = some_choice("gto_90"), m.sequence = 8; });
+    host.want_race(course);
+    CHECK(pump({&p.a, &p.b}, [&] { return guest.closed(); }));
+    CHECK(guest.take_error().find("custom map changed after readiness") != std::string::npos);
+    CHECK(!guest.take_race());
 }
 
 TEST(net_lobby_host_leaves) {

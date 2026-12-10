@@ -51,6 +51,7 @@ SDL_AppResult SDL_AppInit(void** state, int argc, char** argv) {
                         "title (or its GT4R menu button) leaves it for the home screen ([game] start =\n"
                         "hub in config.ini: the home screen first).\n\n"
                         "  --browse <path>     open the asset browser on a file of the disc\n"
+                        "  --custom-map <id|dir> start a local free-roam run on an installed custom map\n"
                         "  --screen <name>     open game, hub, settings, controls, cars, courses, menus, race or\n"
                         "                      cameraeditor (GT4R_CAMERA_EDITOR=<id>: that camera) at start\n"
                         "  --host              start in Online battle hosting a session; its code is printed\n"

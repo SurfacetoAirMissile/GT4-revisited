@@ -48,7 +48,8 @@ struct RunMode {
                 const std::string& v = args[++i];
                 pace = v == "display" ? kPaceDisplay : v == "off" ? 0 : std::atof(v.c_str());
                 if (pace < 0 && pace != kPaceDisplay) pace = 0;
-            } else if (a == "--browse" || a == "--screen" || a == "--shot-frame" || a == "--sweep-out" || a == "--record-frames") ++i;
+            } else if (a == "--browse" || a == "--custom-map" || a == "--screen" || a == "--shot-frame" || a == "--sweep-out" ||
+                       a == "--record-frames") ++i;
         }
         m.windowless = hidden < 0 ? script : hidden == 1;
         m.scripted = m.pictures || m.windowless;

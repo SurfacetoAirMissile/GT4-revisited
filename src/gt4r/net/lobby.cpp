@@ -16,6 +16,19 @@ constexpr u8 kRecordVersion = 1;
 constexpr size_t kMaxRecord = 1024; // (Session::set_car_info's limit)
 const Member kNobody{};
 
+bool valid_map_id(const std::string& id) {
+    if (id.empty() || id.size() > 64 || !((id[0] >= 'a' && id[0] <= 'z') || (id[0] >= '0' && id[0] <= '9'))) return false;
+    for (char c : id)
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+    return true;
+}
+
+bool valid_sha256(const std::string& hash) {
+    return hash.size() == 64 && std::all_of(hash.begin(), hash.end(), [](char c) {
+               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+           });
+}
+
 } // namespace
 
 std::string limits_problem(const CarBuilder& builder, const CarChoice& c, const LobbyLimits& limits, float unit, const std::string& unit_name) {
@@ -57,6 +70,13 @@ Bytes encode_member(const Member& m, bool host) {
     if (host && m.limits.tires != kAllTires) w.u8_('T'), w.u16_(m.limits.tires);
     // The host's room rules after that: u8 'F', u8 the flags (1 free roam, 2 fuel, 4 collisions).
     if (host) w.u8_('F'), w.u8_(u8((m.rules.free_roam ? 1 : 0) | (m.rules.fuel ? 2 : 0) | (m.rules.collisions ? 4 : 0)));
+    // The map identity follows the room rules; guests use only map_ack_hash to report their local copy.
+    if (!m.custom_map_id.empty() || !m.bundle_hash.empty() || !m.map_ack_hash.empty()) {
+        w.u8_('M');
+        w.str(m.custom_map_id.substr(0, 64));
+        w.str(m.bundle_hash.substr(0, 64));
+        w.str(m.map_ack_hash.substr(0, 64));
+    }
     return w.data;
 }
 
@@ -97,6 +117,16 @@ std::optional<Member> decode_member(ByteSpan data) {
     if (next == 'F' && (flags & 1) && r.remaining() > 0) {
         const u8 f = r.u8_();
         m.rules.free_roam = f & 1, m.rules.fuel = f & 2, m.rules.collisions = f & 4;
+        next = r.ok() && r.remaining() > 0 ? r.u8_() : 0;
+    }
+    if (next == 'M') {
+        m.custom_map_id = r.str();
+        m.bundle_hash = r.str();
+        m.map_ack_hash = r.str();
+        if (!r.ok() || m.custom_map_id.size() > 64 || m.bundle_hash.size() > 64 || m.map_ack_hash.size() > 64) return std::nullopt;
+        if ((!m.custom_map_id.empty() && (!valid_map_id(m.custom_map_id) || !valid_sha256(m.bundle_hash))) ||
+            (m.custom_map_id.empty() && !m.bundle_hash.empty()) || (!m.map_ack_hash.empty() && !valid_sha256(m.map_ack_hash)))
+            return std::nullopt;
     }
     if (!r.ok()) return std::nullopt;
     return m;
@@ -189,6 +219,17 @@ std::optional<RaceCar> Lobby::race_car(u8 id, const std::string& course, std::st
     return car;
 }
 
+std::string Lobby::map_problem(int index) const {
+    const Member& host = host_member();
+    if (host.custom_map_id.empty()) return {};
+    if (!valid_map_id(host.custom_map_id) || !valid_sha256(host.bundle_hash)) return "the host's custom map identity is invalid";
+    if (index < 0 || index >= count()) return {};
+    const std::string& installed = member(index).map_ack_hash;
+    if (installed.empty()) return "missing custom map " + host.custom_map_id;
+    if (installed != host.bundle_hash) return "custom map " + host.custom_map_id + " does not match the host";
+    return {};
+}
+
 void Lobby::change_running_car(const CarChoice& choice) {
     if (!active() || !racing_) return;
     mine_.choice = choice;
@@ -253,6 +294,7 @@ void Lobby::refresh() {
 }
 
 void Lobby::on_event(const gt3r::net::Event& e) {
+    if (closed_) return;
     using K = gt3r::net::Event::Kind;
     switch (e.kind) {
     case K::Joined:
@@ -284,6 +326,38 @@ void Lobby::on_event(const gt3r::net::Event& e) {
         race.rules = host_member().rules;
         race.round = round();
         if (e.laps > 0) race.rules.laps = e.laps;
+        std::string map_id;
+        if (custom_map_course_id(e.course, map_id)) {
+            const Member& host = host_member();
+            auto fail_map = [&](const std::string& problem) {
+                error_ = "Could not join the custom-map race: " + problem;
+                closed_ = true;
+                session_.close();
+            };
+            if (host.custom_map_id != map_id || !valid_sha256(host.bundle_hash)) {
+                fail_map("the host's map ID or bundle hash is missing or invalid");
+                return;
+            }
+            if (!race.rules.free_roam) {
+                fail_map("custom maps require free roam");
+                return;
+            }
+            if (!verify_custom_map) {
+                fail_map("this copy cannot verify installed maps");
+                return;
+            }
+            if (const std::string problem = verify_custom_map(map_id, host.bundle_hash); !problem.empty()) {
+                fail_map(problem);
+                return;
+            }
+            race.custom_map_id = std::move(map_id);
+            race.bundle_hash = host.bundle_hash;
+        } else if (!host_member().custom_map_id.empty()) {
+            error_ = "Could not join the race: the host's selected custom map does not match the course identity";
+            closed_ = true;
+            session_.close();
+            return;
+        }
         for (u8 id : e.grid) {
             std::string problem;
             std::optional<RaceCar> car = race_car(id, race.course, &problem);
@@ -429,8 +503,18 @@ std::string Lobby::car_problem(int index) {
 std::string Lobby::waiting_for() {
     if (!active()) return "the connection";
     if (count() < 2) return "another player";
+    std::string wanted_map_id;
+    const bool custom_map = wanted_ && custom_map_course_id(*wanted_, wanted_map_id);
+    if (custom_map) {
+        if (host_member().custom_map_id != wanted_map_id || !valid_sha256(host_member().bundle_hash)) return "the host's custom map selection";
+        if (!host_member().rules.free_roam) return "custom maps require free roam";
+    } else if (!host_member().custom_map_id.empty()) {
+        return "the host's custom map selection";
+    }
     for (int i = 0; i < count(); ++i) {
         const Member& m = member(i);
+        if (custom_map)
+            if (const std::string problem = map_problem(i); !problem.empty()) return name(i) + ": " + problem;
         if (m.sequence < 8 || !m.choice || m.sync != round()) return name(i);
         if (const std::string why = car_problem(i); !why.empty()) return name(i) + ": " + why;
     }
