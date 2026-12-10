@@ -155,10 +155,10 @@ x86_64 and arm64 (GCC 13, Ubuntu 24.04):
 
 | Build | Compiler | State | Checked |
 |---|---|---|---|
-| Windows x64, native | MSVC 2022 14.44 (Visual Studio 17 2022 generator) | ✅ builds, no-disc tests pass | GitHub Actions `windows-2022`: `gt4r`, `gt4tool`, `gt4r_tests` build; the tests without a disc give the same result as macOS test by test (205 run, 305 skipped, none failing) |
+| Windows x64, native | MSVC 2022 14.44 (Visual Studio 17 2022 generator) | ✅ RelWithDebInfo and Release `gt4r` targets build; no-disc tests pass | Release built with `cmake --build build --config Release --target gt4r`; GitHub Actions `windows-2022` builds `gt4r`, `gt4tool`, and `gt4r_tests`, and runs the no-disc tests |
 | Windows x64, release package | MSVC 2022, SDL3.dll, ANGLE | ✅ packaged, starts | `gt4r-windows-x64.zip` (11.7 MB: `gt4r.exe`, `gt4tool.exe`, `SDL3.dll`, `libEGL.dll`, `libGLESv2.dll`, `LICENSE-ANGLE.txt`, the notices and docs); started from the archive with no disc on the runner, it draws the disc-choice page through ANGLE on Direct3D 11's software adapter (Microsoft Basic Render Driver) |
 | Windows x64, PC VR package | MSVC 2022, `-DGT3R_XR=ON` (SDL's development branch), SDL3.dll, ANGLE, `openxr_loader.dll` | ❓ not built yet | `gt4r-windows-x64-vr.zip`, job `package` of a release run; the workflow checks the loader is in it and starts it as the flat package (no OpenXR runtime on the runner: the window). On a Mac the same option configures and the macOS build compiles ([VR.md](VR.md)) |
-| Windows x64, with the discs | MSVC 2022 | ❓ not run | the disc tests, a race and the 3D renderer on a real GPU (Vulkan) need a Windows PC with the discs |
+| Windows x64, with the discs | MSVC 2022 | ✅ focused GT4 disc-backed tests pass; full suite not run | `race_flow`, `net_`, `net_state_round_trip`, and `sim_reposition_standing_rebases_course` pass with the US disc; a visible race and the 3D renderer on a Windows GPU have not been checked |
 | Windows x64, cross | MinGW-w64 GCC 15 (from macOS) | ✅ builds, all tests pass under Wine | CrossOver's Wine: every test with both discs passes; a race's exact car records (`gt4tool state-hash`, Tsukuba, 6 cars, 60 s) are bit for bit the macOS ones, and the online cars' digests (`gt4tool car-digests`, 722 cars) the same |
 
 The renderer on Windows is Vulkan (SPIR-V shaders); on GPUs without Vulkan, OpenGL ES 3.0 through
@@ -178,17 +178,19 @@ cmake --build build --config Release --parallel --target gt4r gt4tool gt4r_tests
 build\Release\gt4r.exe "D:\discs\Gran Turismo 4.iso"
 ```
 
-The tests, without a disc and with the discs (paths separated by `;`):
+Prefer a focused test-name substring for a change; with `GT4R_DISC` set, the filter selects the
+relevant disc-backed tests. Without `GT4R_DISC`, only the no-disc tests can run. For example:
 
 ```bat
-build\Release\gt4r_tests.exe > tests.log 2>&1
-set GT4R_DISC=D:\discs\gt4.iso;D:\discs\gt4-prologue.iso
-build\Release\gt4r_tests.exe > tests-discs.log 2>&1
+set GT4R_DISC=D:\discs\gt4.iso
+build\Release\gt4r_tests.exe race_flow_rebase_after_relocation > focused.log 2>&1
+build\Release\gt4r_tests.exe net_race_respawn_marker > focused-net.log 2>&1
 ```
 
 The last line of the log counts the tests run and skipped and the failed checks; every failure is a
-line starting with `FAIL`. Run them through `cmd` (`cmd /c "... > log 2>&1"`) from Windows
-PowerShell 5: it stops on a program's standard error otherwise.
+line starting with `FAIL`. A full disc-backed run is available when explicitly requested, but is not
+the routine check. Run tests through `cmd` (`cmd /c "... > log 2>&1"`) from Windows PowerShell 5:
+it stops on a program's standard error otherwise.
 
 ### The release package
 

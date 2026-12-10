@@ -139,6 +139,13 @@ of its number (`DynamicsConductor::vf28` 0x34D490: position and heading from the
   finished one in a test that ends at its goal and on a course without a lap.
 - The cars race on after the player's finish; each finishes at its next crossing.
 
+### Online free-roam relocations
+
+An online free-roam run has no lap or time limit and no finish, but its flow still tracks line crossings to order the cars by
+progress. When reset or teleport deliberately moves the local car, `RaceFlow::rebase` adopts its new course distance and clears
+any pending reverse crossing. The move itself is therefore not a line crossing; later crossings are counted from the new baseline.
+The simulation places the car standing and stopped (`Session::reposition_standing`).
+
 ## The results
 
 `ResultArcade` (0x3DEEA0..; base `RaceResultBase`): a row per place, filled as each car finishes

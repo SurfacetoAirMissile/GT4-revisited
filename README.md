@@ -20,7 +20,8 @@ All of it is optional.
 - Saved games are files: several games side by side, saved by themselves, no memory card
   questions; export to and import from PlayStation 2 memory card images; a save editor.
 - Controllers, wheels with force feedback, rumble made for modern controllers, remappable controls.
-- Online races in Arcade's Multi-LAN Race, on one network or with a session code.
+- Online races in Arcade's Multi-LAN Race, on one network or with a session code, including
+  free-roam driving on GT4 tracks.
 - Mods layered over the disc's files, and texture packs.
 - Replay effects and extra views as options.
 

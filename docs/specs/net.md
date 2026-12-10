@@ -103,7 +103,7 @@ second; a race datagram about 132 bytes):
 | pad frames, the last three | the first 16 of the frame's 32 bytes: +0 the axes' flags, +1 the controller's kind, +2 the shift, +4 the steering, +8 .. +0x0E the pedals and axes. **The nitrous button (+7) travels in bit 3 of the kind** (the kinds are 0 .. 6) |
 | entry | the gearbox's style, the wheel's kind F +0x443, ASM and TCS, the control source F +0x466, the driver's kind F +0x467 |
 | race clock | 1/3000 s, 50 a step; the countdown negative |
-| relocation | the shared snapshot's `respawned` flag (not a GT4 record): an owner-placed car carries its new position and motion in the regular snapshot, and the marker exempts the displacement from the teleport plausibility check for 30 states |
+| relocation | the shared snapshot's `respawned` flag (not a GT4 record): an owner-placed car carries its new position and motion in the regular snapshot, and the marker exempts the displacement from the teleport plausibility check for 30 consecutive states (0.5 s at 60 Hz) |
 
 A car the computer drives (after its finish, down the pit lane, B-spec) sends its pedals as its
 frame and the steering command with its motion (control source 1 or 2).
@@ -293,7 +293,7 @@ laps apart, once one has finished, before the first state, after its player left
 | Tire wear | the host's setting by `lan_wear` (0x354F30's numbers from the program) | the same |
 | Boost | by `lan_boost` (0x354EB8's numbers), the rubber band from the leader; off by default | the same |
 | Fuel | as the race row's (`sample_entry_1`) on the course; the room's Fuel option off: none | the same |
-| Free roam | the room's option (off by default): no laps, no time limit, no finish, no wrong-way sign, no lap or place counter, and the start is the grid's with no 10 s hold (the countdown's 1.5 s still applies); the cars drive on until they leave | — |
+| Free roam | the room's option (off by default): no lap or time limit, no finish condition, and no wrong-way indicator; the grid start has no 10 s hold (the shared 1.5 s countdown still applies). The race HUD hides lap and position counters; the online standings still order cars by progress, while minimal HUD hides their rank numbers | — |
 | Collisions | the room's option (on by default): off, no two cars touch (each pair is a ghost to the other, `NetField::set_collisions`) | — |
 | Penalty | none | none: the host's kind is sent, but the conductor's virtual 26 (0x34CA20) takes it only in a `RaceArcadeSingle` (0x3BFD00); a LAN race keeps its row's, which has none |
 | Handicap | none | none |
@@ -302,7 +302,9 @@ laps apart, once one has finished, before the first state, after its player left
 | Connection lost | our car races on alone | the race ends |
 | Plausibility | speed, jumps, acceleration and motion of the others' cars by the engine's checks, reported to the host | none |
 
-Free-roam reset and teleport are local controls. A reset finds a nearby road surface and stands the local car there; teleport chooses a player and places the local car clear of it, behind or beside it. Both stop the car. The regular state snapshot carries the resulting position and motion. The owner marks the snapshots as `respawned` for 30 states, so the existing plausibility check does not mistake the move for an unexplained jump. The free-roam minimal HUD preference is local to the player's copy and is not sent in the room record.
+Free-roam reset and teleport are local, rebindable controls (`docs/specs/input.md`). Reset tries the nearest road point and only moves the car when the point is clear. Teleport opens a player picker and places the local car at a clear road point behind or beside the selected car; the target does not move. Both stand the local car stopped and suppress its input for that relocation step. The race rebases the local car's course-distance baseline, so the relocation is not counted as a line crossing. The regular state snapshot carries the new pose and motion; no separate room message is sent. The owner marks the next 30 snapshots as `respawned`, so the plausibility check does not treat the displacement as an unexplained jump.
+
+Settings > Online races > **Free-roam minimal HUD** is a local preference (`[online] minimal_hud`, default `0`), not a room rule. It shows the map, speed, gear, tachometer, and player names while hiding race time, car name, lap and position counters, and rank numbers in the standings list.
 
 ### Online credits payout
 

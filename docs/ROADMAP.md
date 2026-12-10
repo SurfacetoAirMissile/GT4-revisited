@@ -25,7 +25,8 @@ own code or is judged rather than read.
   out, the save editor.
 - **Prologue** ([formats/prologue.md](formats/prologue.md)): its own step, drivers and School Mode.
 - **The app**: Settings, Controls with rumble and wheels, mods and texture packs, online races
-  ([specs/net.md](specs/net.md)).
+  ([specs/net.md](specs/net.md)), including GT4-track free-roam rules, local reset and teleport,
+  and the optional minimal HUD.
 
 ## Next
 
@@ -33,9 +34,11 @@ own code or is judged rather than read.
    known problems, the game rules not yet the game's ([RULES_AUDIT.md](RULES_AUDIT.md), ranked) and the menu comparisons: Arcade's Quick Tune in the race, machine tests' start,
    photo mode's reflections and films, the driver's gaze and gear changes, Prologue's race sound,
    the pages and screens not yet compared with the original's captures.
-2. **Online, the rest**: other players' pit stops in the prediction of their car, then racing
-   between computers on different systems.
-3. **Platforms**: Linux, then Windows; packages.
+2. **Online, the rest**: join-in-progress and live garage-car changes in a running room, other
+   players' pit stops in the prediction of their car, then racing between computers on different
+   systems.
+3. **Platforms**: finish platform validation and package work; Windows x64 native Release builds
+   and release-package checks are available.
 4. **What GT3 Revisited adds that this lacks yet**, in the order players miss them: Quick race
    and custom races, mouse and touch on the game's pages, own music, custom cameras, VR.
 

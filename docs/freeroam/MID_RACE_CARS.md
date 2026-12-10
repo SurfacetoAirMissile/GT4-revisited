@@ -1,8 +1,9 @@
 # Cars changing in a running race
 
-Status: design. The running-race car changes described here are not implemented yet. It is the work
-behind Stage 1, steps 2 and 3, of [README.md](README.md): a player joins a free roam that is already
-running, and a player changes the car he drives without leaving it.
+Status: design. Join-in-progress and changing a player's car in a running race are not implemented.
+They are Stage 1, steps 2 and 3, of [README.md](README.md). The `Session::CarData` grouping described
+below and Stage 1's local reset, teleport, and minimal HUD are implemented; they do not add or replace
+a race seat.
 
 ## Why the refactor is necessary
 
@@ -22,35 +23,31 @@ set of cars, and why the obvious workarounds do not hold.
 
 Every layer builds its per-car state once, from the list of cars the race starts with.
 
-**The simulation.** `sim::Session` builds every car in one pass over the entries in its constructor
-(`src/gt4r/sim/session.cpp`, the loop from line 184 to about 275). Each car's parameter block, spec,
-equipment, layout, speed tables, driver aids, and start counters are filled in that loop. The
-collision bodies are sized after it (`bodies_.resize`, line 275), and the pair tables that decide
-which bodies can touch are computed once (`collide::pair_tables`, line 281). The per-car state is
-spread over more than twenty parallel vectors declared in `src/gt4r/sim/session.h` (lines 417 to
-486): `cars_`, `bodies_`, `body_cars_`, `extra_`, `gx_`, `layouts_`, `speed_tables_`, `driver_aids_`,
-`driver_grip_`, `mail_`, `wheel_options_`, `hold_heading_`, `line_heading_`, `start_counters_`,
-`pace_kmh_`, `specs_`, `equipment_`, `blocks_`, `states_`, `back_`, `posed_`, `shown_`, and others.
-Nothing in the session resizes these after construction, and nothing has a call that adds a car.
+**The simulation.** `sim::Session` builds every car from the entries supplied to its constructor
+(`src/gt4r/sim/session.cpp`). Each car's parameter block, spec, equipment, layout, speed tables,
+driver aids, and start state are prepared there. The engine car records (`cars_`), collision data
+(`bodies_` and `body_cars_`), and published states (`states_`) remain separate contiguous vectors.
+The other per-car context is grouped in `car_data_`, a vector of `Session::CarData` values in
+`src/gt4r/sim/session.h`; it includes the GT4 record, layout, speed tables, aids, mail, equipment,
+pose and display state, among other fields. All of these lists are still sized at construction, and
+there is no operation to append or replace a car.
 
-**The one-car prediction.** A remote car is predicted by `Session::solo`
-(`session.cpp`, from line 1298), which builds a second session with one car and copies that car's
-per-car state from the main session, one vector at a time: about twenty copies, each written by hand.
-Any new per-car member has to be added to the constructor, to `solo`, and to every place that
-reads it. That mirroring is already the most error-prone part of the simulation, and it is the
-part a car change touches most.
+**The one-car prediction.** A remote car is predicted by `Session::solo` (`session.cpp`). It copies
+the engine record, collision body, `CarData`, and published state for the selected car into a
+one-car session, then clears prediction-only state such as controller mail and poses. Grouping the
+context in `CarData` means a new field there follows the copy automatically; any per-car storage kept
+outside it still needs explicit handling in `solo`. The fixed-size construction and the absence of
+append/replace operations remain the barriers to changing the room's roster.
 
 **The race world.** The app builds the car visuals before the race starts. Visuals are keyed by
-model, so cars that share a model share one visual (`visuals_by_model`), and the decode of each
-model is handed to a worker thread through a job list (`CarVisual::make_unuploaded` in
-`src/gt4r/app/race_world.cpp`, around line 162, and `jobs.take` around line 400). The loop that
-assembles the cars (around lines 396 to 445) pushes one entry per car into `car_visuals_`, the
-motions, and the drivers. The world's rebuild path, `restart_world`, calls `build_simulation` and
-then reuses the visuals as they are, so a rebuild cannot change a car's model either.
+model, so cars that share a model share one visual (`visuals_by_model`); `CarVisual::make_unuploaded`
+decodes models on worker threads. `RaceWorld::build_simulation` assembles the per-car visuals,
+motions, and drivers, while `restart_world` reuses the visuals. There is no running-race operation
+that changes this set or replaces one car's model.
 
 **The race flow.** `RaceFlow::begin(setup, cars)` sizes its per-car records from the car list it is
-given (`src/gt4r/race/race_flow.cpp`, from line 50). Crossings, laps, finish order, and places are
-indexed by car. There is no call that adds a record.
+given (`src/gt4r/race/race_flow.cpp`). Crossings, laps, finish order, and places are indexed by car.
+There is no call that adds a record.
 
 **The net layer.** A race's seats are fixed when `NetRace` is constructed: `seat_order` maps the
 lobby's car list to seats, and `NetRace::standing_` holds one entry per seat
@@ -148,17 +145,18 @@ The work follows the layers above, from the bottom up.
   heading, velocity, angular velocity, wheel state). Fuel, tire wear, and the odometer come from the
   new car's condition block (`Entry::condition`), not from the old car. The collision bodies and pair
   tables are rebuilt after either operation.
-- `Session::CarData` groups the per-car state that `solo` needs, so it copies that state as one value.
-  The engine car records, collision buffers, and published `CarState`s stay in separate contiguous
-  vectors for their existing APIs.
+- **Implemented foundation:** `Session::CarData` groups the per-car context copied by `solo`. The
+  engine car records, collision buffers, and published `CarState`s remain separate contiguous
+  vectors for their existing APIs. The remaining work is to factor car construction for append and
+  replacement, with all associated state kept in sync.
 - An invariant test: after any append or replace, every per-car member has the same size.
 
 ### 2. Race flow: add a record
 
 `RaceFlow` gains an operation that appends a car record, placed by the car's current position on the
-course, and a replace that keeps the record. Free roam has no laps, times, or results, so the new
-record only needs to be sized and ordered. Races with laps do not admit joiners (a room rule), so
-the lap logic for an added car is not needed in this step.
+course, and a replace that keeps the record. A free-roam room has no lap or time limit or finish;
+the new record still needs to participate in the running order. Races with lap limits do not admit
+joiners (a room rule), so the finish logic for an added car is not needed in this step.
 
 ### 3. Race world: visuals, motions, drivers, the map
 
@@ -236,11 +234,14 @@ Each piece is checked by a loopback test in `tests/test_net_session.cpp`: an adm
 4. Race world: visuals, motions, drivers, map entries, and the sound check.
 5. Net: seats, `NetField` add and replace, and the clock base.
 6. Lobby: the joiner's path, car changes in a running room, and the limits check.
-7. Step 4's teleport and reset, which need their own pose event on the pit-stop service channel
-   (`docs/specs/net.md`, "Service") and can follow once seats work.
-8. The full test suite, with two copies of the app.
+7. **Implemented separately:** Stage 1's reset and teleport controls stand the local car and rebase
+   its course progress. The regular snapshot's `respawned` flag covers the relocation for 30 states;
+   no pit-stop service event or new room message is needed (`docs/specs/net.md`).
+8. Use focused tests for each layer. Exercise joining and replacing cars with two app copies, directly
+   and through a relay; see `CLAUDE.md` for the full-suite policy.
 
-Each step ends with the full suite passing, so a partial state never reaches a merge.
+The `CarData` grouping is already in place; it does not make the fixed car lists dynamic. The append,
+replace, join, and live car-change operations above remain the design work.
 
 ## Open questions
 

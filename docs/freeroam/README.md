@@ -17,35 +17,40 @@ at runtime like mods or disc images.
 
 The online race stack (`src/gt4r/net/`, `docs/specs/net.md`) already simulates each player's car
 locally at 60 Hz, streams `net::CarSnapshot` states, predicts remote cars with `Session::solo`,
-and resolves car-to-car collisions in phase 13. Free roam builds directly on this.
+and resolves car-to-car collisions in phase 13. GT4-track free roam now adds its room rules,
+local reset and teleport controls, and an optional minimal HUD. Joining a running room and changing
+a car while it runs remain separate work.
 
 ### Steps
 
-1. **Free-roam rule mode**
-   - Add a free-roam mode in `src/gt4r/net/lan_rules.*` and `src/gt4r/race/race_flow.*`.
-   - Skip the 10-second standing-start hold and spawn directly into driving.
-   - Disable lap counts, finish triggers, and wrong-way penalties.
-   - Make tire wear, fuel consumption, and car-to-car collisions (ghosting) room options.
+1. **Free-roam rule mode — implemented**
+   - The room option removes lap and time limits and the finish; the grid start skips the 10-second
+     hold but keeps the shared 1.5-second online countdown.
+   - The race HUD has no lap or position counters or wrong-way indicator. Line crossings still feed
+     the running order shown in the online standings; the minimal HUD hides rank numbers.
+   - Tire wear, fuel use, and car-to-car collisions (ghosting) remain room options.
 
-2. **Join-in-progress**
+2. **Join-in-progress — not implemented**
    - Allow clients to join a session that is already running instead of requiring a synchronized
      lobby start.
    - Pick an unoccupied spawn from `Runway::grid` or `Runway::pit_stops` (or a clear offset on
      the road) and send the current room roster and car specs over the reliable channel.
 
-3. **Live garage car swapping**
+3. **Live garage car swapping — not implemented**
    - Let a player open their GT4 garage/save picker without disconnecting.
    - Broadcast the new `WorldEntry` (car ID, parts, setup, color) to peers so they rebuild that
      remote player's `CarVisual` and `Session::solo` in place while keeping the session alive.
 
-4. **Free-roam controls & HUD**
-   - Rebindable reset and teleport controls, active only in a free-roam room. Reset places the car
-     upright and stopped at the nearest road point (`RoadGround::at_place` / `road_middle`).
-   - Choose a player, then teleport to a clear road point safely behind or beside that car. The
-     player who teleports stops; the target's car is not moved.
+4. **Free-roam controls & HUD — implemented**
+   - Rebindable reset and teleport-target controls are active only in an online free-roam race.
+     Reset tries the nearest road point and relocates the car only if the point is clear; the car is
+     stood upright and stopped. If no clear point is available, the race reports that instead.
+   - The teleport picker lists available players. Up/Down selects; Cross confirms; Triangle, Circle,
+     or Start cancels. Teleport puts the local car at a clear road point behind or beside the target;
+     the target stays put and the local car stops.
    - Settings > Online races > **Free-roam minimal HUD** is local to this copy and off by default.
-     When on, it shows the speed, gear, tachometer, player names and minimap without lap, position,
-     time or car-name counters.
+     When on, it shows speed, gear, tachometer, player names, and the map without the time, car-name,
+     lap, or position counters; its online standings list omits rank numbers.
 
 ---
 
