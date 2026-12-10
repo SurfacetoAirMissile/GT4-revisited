@@ -1,6 +1,6 @@
 # Release packaging: the application icon, the macOS app bundle, Windows resources and install
 # rules for the archives tools/release/package.sh and CI build (README "Installing"). No game data
-# is ever installed.
+# is installed; Windows builds may include the generated, synthetic free-roam test playground.
 #
 #   cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DGT3R_FETCH_SDL=ON \
 #         -DGT4R_MAC_BUNDLE=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0      # (macOS)
@@ -115,6 +115,26 @@ if(WIN32 AND GT3R_ANGLE_DIR)
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${GT4R_ANGLE_FILES} $<TARGET_FILE_DIR:gt4r>)
 endif()
 
+# A synthetic custom-map fixture for natural-play testing. Keep its generated files in the build
+# tree; App discovers maps beside gt4r.exe as well as in the user's data folder.
+if(WIN32)
+  set(_test_playground_default ON)
+else()
+  set(_test_playground_default OFF)
+endif()
+option(GT4R_INCLUDE_TEST_PLAYGROUND "Generate and include the synthetic custom-map test playground" ${_test_playground_default})
+if(GT4R_INCLUDE_TEST_PLAYGROUND)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  set(_test_playground_dir ${CMAKE_BINARY_DIR}/generated-test-playground/maps/test_playground)
+  add_custom_command(TARGET gt4r POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/generated-test-playground/maps
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/freeroam/make_test_playground.py ${_test_playground_dir} --force
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:gt4r>/maps"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${_test_playground_dir} "$<TARGET_FILE_DIR:gt4r>/maps/test_playground"
+    COMMENT "Generating the custom-map test playground"
+    VERBATIM)
+endif()
+
 set(_tools)
 if(TARGET gt4tool)
   set(_tools gt4tool)
@@ -160,6 +180,9 @@ elseif(WIN32)
   install(FILES ${_player_docs} DESTINATION docs)
   install(FILES ${_fonts}/barlow/OFL.txt DESTINATION . RENAME Barlow-OFL.txt)
   install(FILES ${_fonts}/promptfont/OFL.txt DESTINATION . RENAME PromptFont-OFL.txt)
+  if(GT4R_INCLUDE_TEST_PLAYGROUND)
+    install(DIRECTORY ${_test_playground_dir} DESTINATION maps)
+  endif()
 else()
   include(GNUInstallDirs)
   install(TARGETS gt4r ${_tools} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

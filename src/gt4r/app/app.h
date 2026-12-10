@@ -18,6 +18,7 @@
 #include "gt4r/audio/your_music.h"
 #include "gt4r/disc/disc.h"
 #include "gt4r/formats/db/specdb.h"
+#include "gt4r/freeroam/map_bundle.h"
 #include "gt4r/race/course_ahead.h"
 #include "gt4r/settings/run_mode.h"
 #include "gt4r/settings/video.h"
@@ -281,6 +282,8 @@ public:
     void set_xr_settings(const gt3r::xr::Settings& s); // [vr], applied at once and kept
 #endif
     const std::string& data_dir() const { return data_dir_; }
+    // Installed maps in the user's data folder, plus any maps shipped beside this executable.
+    std::vector<freeroam::MapBundle> custom_maps() const;
     const std::string& custom_map() const { return custom_map_; }
     SDL_FRect safe_area_window() const; // (app_settings.cpp) the window clear of a phone's cutout and rounded corners
     std::string mods_dir() const { return data_dir_ + "mods"; }
@@ -510,6 +513,7 @@ struct RaceStart {
     std::string custom_map; // a local custom-map ID or bundle directory; no disc course is used
     std::string car;    // a car's label
     int paint = 0;      // the car's paint by index
+    bool automatic = true; // gearbox setting for a run without race menus
     int cars = 6;       // on the grid
     int laps = 3;
     // The running menus the race came from (null: none) and the race sequence they asked for

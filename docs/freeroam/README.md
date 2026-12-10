@@ -121,6 +121,9 @@ self-contained directory outside the repo containing `map.json`, `collision.glb`
      (flat skidpad, ramp and landing, dirt/gravel/grass/wet patches, perimeter walls, reset height,
      and sky settings). For a picker entry, write it to `<data folder>/maps/test_playground/`;
      generated map files stay outside the repository.
+   - Windows builds generate the same fixture beside `gt4r.exe` and Windows installs include it
+     under `maps/test_playground/`. The app discovers these packaged maps alongside maps in the
+     user's data folder, so the test playground is available without a separate install step.
     - Launch it locally with `gt4r <GT4 disc> --custom-map test_playground` (or pass the bundle
       directory directly). This starts a one-car, no-lap free roam using both the bundle's collision
       road and visual scene. The map's `reset_y` respawns a car that falls below its out-of-bounds

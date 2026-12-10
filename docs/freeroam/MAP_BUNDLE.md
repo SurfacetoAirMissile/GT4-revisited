@@ -99,6 +99,8 @@ returned as either a valid map or a map entry with an explanatory validation err
 can show why a bundle is unavailable. Discovery checks required files, supported manifest
 fields, the collision hash, and the GLB 2.0 container header/JSON chunk bounds; full glTF mesh
 decoding happens when the map is loaded for play.
+Windows builds that include the generated test playground also discover maps in `maps/` beside
+the executable. A map in the user's data folder takes precedence when its ID matches a packaged map.
 
 `collision_hash` covers the raw collision file only. GT4R also calculates a `bundle_hash` used for
 online custom-map matching. It is SHA-256 over these records in order: `map.json`,

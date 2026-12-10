@@ -115,7 +115,7 @@ bool online_setup(App& app) {
         return b->performance(c, row ? row->kind : 0);
     };
     l.verify_custom_map = [&app](const std::string& id, const std::string& expected_hash) {
-        const std::vector<freeroam::MapBundle> maps = freeroam::discover_maps(app.data_dir());
+        const std::vector<freeroam::MapBundle> maps = app.custom_maps();
         const auto found = std::find_if(maps.begin(), maps.end(), [&](const freeroam::MapBundle& map) { return map.id == id; });
         if (found == maps.end()) return "custom map " + id + " is not installed";
         if (!found->valid()) return "custom map " + id + " is invalid: " + found->error;

@@ -302,13 +302,16 @@ TEST(net_lobby_custom_map_sync) {
     host.want_race(course);
     CHECK(pump({&p.a, &p.b}, [&] { return host.heard(1) && host.member(1).choice.has_value(); }));
     CHECK(host.waiting_for().find("missing custom map test_playground") != std::string::npos);
+    CHECK(host.map_problem_for_player(u8(p.b.session.my_id())).find("missing custom map test_playground") != std::string::npos);
 
     guest.change([&](net::Member& m) { m.map_ack_hash = wrong_hash; });
     CHECK(pump({&p.a, &p.b}, [&] { return host.member(1).map_ack_hash == wrong_hash; }));
     CHECK(host.waiting_for().find("custom map test_playground does not match") != std::string::npos);
+    CHECK(host.map_problem_for_player(u8(p.b.session.my_id())).find("does not match") != std::string::npos);
 
     guest.change([&](net::Member& m) { m.map_ack_hash = hash; });
     CHECK(pump({&p.a, &p.b}, [&] { return host.member(1).map_ack_hash == hash; }));
+    CHECK(host.map_problem_for_player(u8(p.b.session.my_id())).empty());
     std::optional<net::OnlineRace> a, b;
     CHECK(pump({&p.a, &p.b}, [&] {
         if (!a) a = host.take_race();

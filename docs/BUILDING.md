@@ -156,7 +156,7 @@ x86_64 and arm64 (GCC 13, Ubuntu 24.04):
 | Build | Compiler | State | Checked |
 |---|---|---|---|
 | Windows x64, native | MSVC 2022 14.44 (Visual Studio 17 2022 generator) | ✅ RelWithDebInfo and Release `gt4r` targets build; no-disc tests pass | Release built with `cmake --build build --config Release --target gt4r`; GitHub Actions `windows-2022` builds `gt4r`, `gt4tool`, and `gt4r_tests`, and runs the no-disc tests |
-| Windows x64, release package | MSVC 2022, SDL3.dll, ANGLE | ✅ packaged, starts | `gt4r-windows-x64.zip` (11.7 MB: `gt4r.exe`, `gt4tool.exe`, `SDL3.dll`, `libEGL.dll`, `libGLESv2.dll`, `LICENSE-ANGLE.txt`, the notices and docs); started from the archive with no disc on the runner, it draws the disc-choice page through ANGLE on Direct3D 11's software adapter (Microsoft Basic Render Driver) |
+| Windows x64, release package | MSVC 2022, SDL3.dll, ANGLE | ✅ packaged, starts | `gt4r-windows-x64.zip` (includes the generated `maps/test_playground` fixture as well as `gt4r.exe`, `gt4tool.exe`, `SDL3.dll`, ANGLE, notices and docs); started from the archive with no disc on the runner, it draws the disc-choice page through ANGLE on Direct3D 11's software adapter (Microsoft Basic Render Driver) |
 | Windows x64, PC VR package | MSVC 2022, `-DGT3R_XR=ON` (SDL's development branch), SDL3.dll, ANGLE, `openxr_loader.dll` | ❓ not built yet | `gt4r-windows-x64-vr.zip`, job `package` of a release run; the workflow checks the loader is in it and starts it as the flat package (no OpenXR runtime on the runner: the window). On a Mac the same option configures and the macOS build compiles ([VR.md](VR.md)) |
 | Windows x64, with the discs | MSVC 2022 | ✅ focused GT4 disc-backed tests pass; full suite not run | `race_flow`, `net_`, `net_state_round_trip`, and `sim_reposition_standing_rebases_course` pass with the US disc; a visible race and the 3D renderer on a Windows GPU have not been checked |
 | Windows x64, cross | MinGW-w64 GCC 15 (from macOS) | ✅ builds, all tests pass under Wine | CrossOver's Wine: every test with both discs passes; a race's exact car records (`gt4tool state-hash`, Tsukuba, 6 cars, 60 s) are bit for bit the macOS ones, and the online cars' digests (`gt4tool car-digests`, 722 cars) the same |
@@ -168,7 +168,9 @@ driver's OpenGL ES; without either the game runs its 2D screens only.
 ### With Visual Studio
 
 Needs Visual Studio 2022 or its Build Tools with the "Desktop development with C++" workload,
-CMake 3.21 or newer and Git (SDL3, zlib, libchdr and Speex are fetched and built the first time).
+CMake 3.21 or newer, Git, and Python 3 (SDL3, zlib, libchdr and Speex are fetched and built the
+first time). By default Windows builds generate the synthetic custom-map test playground beside
+`gt4r.exe`; configure with `-DGT4R_INCLUDE_TEST_PLAYGROUND=OFF` to omit it.
 
 ```bat
 git clone --recursive <this repository> gt4r
@@ -207,7 +209,8 @@ powershell Compress-Archive -Path dist\gt4r-windows-x64 -DestinationPath gt4r-wi
 
 ANGLE's folder comes from `packaging/angle.ps1` (vcpkg, about 18 minutes). With
 `GT3R_SDL_SHARED=ON` a `gt4r_tests.exe` of that build needs `SDL3.dll` copied beside it; the test
-build above links SDL statically.
+build above links SDL statically. The Windows package includes the generated test playground under
+`maps/test_playground/` when `GT4R_INCLUDE_TEST_PLAYGROUND` is enabled (the default).
 
 ### On GitHub Actions
 

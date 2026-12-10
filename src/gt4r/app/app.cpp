@@ -199,6 +199,21 @@ std::string user_data_dir() {
     return dir;
 }
 
+std::vector<freeroam::MapBundle> App::custom_maps() const {
+    std::vector<freeroam::MapBundle> maps = freeroam::discover_maps(data_dir_);
+    const char* base = SDL_GetBasePath();
+    if (base && *base) {
+        for (freeroam::MapBundle& bundled : freeroam::discover_maps(base)) {
+            const auto existing = std::find_if(maps.begin(), maps.end(), [&](const freeroam::MapBundle& map) {
+                return map.id == bundled.id;
+            });
+            if (existing == maps.end()) maps.push_back(std::move(bundled));
+        }
+    }
+    std::sort(maps.begin(), maps.end(), [](const freeroam::MapBundle& a, const freeroam::MapBundle& b) { return a.id < b.id; });
+    return maps;
+}
+
 bool App::init(int argc, char** argv) {
     SDL_SetAppMetadata(kAppName, GT4R_VERSION, kAppId);
     name_the_engine();

@@ -106,6 +106,7 @@ public:
     std::optional<RaceCar> race_car(u8 id, const std::string& course, std::string* why = nullptr);
     // Why this player cannot use the host's selected custom map ("": built-in course or a matching bundle).
     std::string map_problem(int index) const;
+    std::string map_problem_for_player(u8 id) const;
     // Publish a changed local car record without leaving the running session.
     void change_running_car(const CarChoice& choice);
     // The records changed since the last call (raceMenuChanged 0x1F7520).

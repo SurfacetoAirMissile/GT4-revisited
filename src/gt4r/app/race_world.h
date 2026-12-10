@@ -503,6 +503,7 @@ public:
     bool stand_car_at(size_t car, float x, float y, float z, float heading);
     // Whether this world is running on a custom map; reset_custom_car chooses its nearest valid map spawn.
     bool has_custom_map() const;
+    bool custom_car_below_reset_height(size_t car) const;
     bool reset_custom_car(size_t car);
 
     // The cars' icons (the results page's): each car standing side-on, its front to the left, drawn

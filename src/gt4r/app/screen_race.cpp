@@ -1491,6 +1491,13 @@ public:
         const bool opening = opening_tv();
         if (net_) net_->before_step(net_step_clock_ = net_clock());
         world_->step(inputs_, hold, demo ? demo_bspec_ : (auto_drive || watched_ || live_demo_ || setup_.auto_drive), u32(std::max(0, flow_.hold_left() - 1)));
+        if (!hold && world_->custom_car_below_reset_height(0)) {
+            if (reset_custom_player()) custom_reset_notice_ = false;
+            else if (!custom_reset_notice_) {
+                post_notice("No clear custom-map spawn was found for your car");
+                custom_reset_notice_ = true;
+            }
+        } else custom_reset_notice_ = false;
         if (recording_ && !demo && world_->pit_took_default(0) && records_.back().bytes[0x10] == 0)
             for (size_t k = 0; k < 4; ++k) records_.back().bytes[0x10 + k] = k ? 0xFE : 1; // (0x35BF08 posts it in the step's mail)
         // GT4R_DEMO_LOG=<n>: a demonstration's car every n steps (the record's x, y: the course's x, -z), to compare with a
@@ -3755,6 +3762,7 @@ public:
     bool reset_custom_player() {
         if (!world_->has_custom_map() || !world_->reset_custom_car(0)) return false;
         flow_.rebase(0, world_->cars()[0].course_v);
+        if (net_) net_->mark_respawned();
         camera_.reset(world_->cars()[0]);
         replay_camera_.reset();
         keep_previous();
@@ -4001,6 +4009,7 @@ private:
     int shown_steps_ = 0; // since the run began, its hold included
     int hand_over_step_ = -1; // the run's step of a free run's hand-over (its START), for its replay; -1 none
     bool built_ = false, last_race_ = false, license_sounded_ = false; // (the race's music: a series' last race, a test's result heard)
+    bool custom_reset_notice_ = false;
     bool replay_sounded_ = false; // a license test's result heard in its replay
     int tire_index_ = 4;   // the race's tires (the scripts' index: 4 sports medium)
     std::string race_word_ = "ARCADE_SINGLE_RACE"; // the race's name in the race's words
@@ -4187,6 +4196,7 @@ public:
         if (chosen) {
             setup_.course = chosen->custom_map.empty() ? chosen->course : std::string();
             setup_.custom_map = chosen->custom_map, setup_.car = chosen->car;
+            setup_.player.automatic = chosen->automatic;
             setup_.paint = u32(std::max(0, chosen->paint));
             setup_.cars = std::clamp(chosen->cars, 1, 16), setup_.laps = db::event_laps(chosen->laps);
             if (!setup_.custom_map.empty()) {
@@ -4676,9 +4686,15 @@ public:
         if (!online_ || !race_ || !setup_.online || !setup_.online->rules.free_roam) return;
         net::Lobby& lobby = net::lobby();
         lobby.refresh_car_records();
+        const int world_index = online_->field() ? online_->field()->index_of(id) : -1;
+        if (world_index < 0 && gt3r::net::online().is_host()) {
+            if (const std::string problem = lobby.map_problem_for_player(id); !problem.empty()) {
+                gt3r::net::online().kick(id, problem);
+                return;
+            }
+        }
         std::string why;
         std::optional<net::RaceCar> car = lobby.race_car(id, setup_.course, &why);
-        const int world_index = online_->field() ? online_->field()->index_of(id) : -1;
         if (!car) {
             if (world_index < 0 && gt3r::net::online().is_host()) gt3r::net::online().kick(id, why);
             else race_->post_notice("Could not change " + (gt3r::net::online().player(id) ? gt3r::net::online().player(id)->name : std::string("a player's")) +
@@ -6536,7 +6552,14 @@ private:
         const float heading = std::atan2(other.forward.x, other.forward.z);
 
         auto try_point = [&](const sim::Vec3& near, float hint_v) {
-            const std::optional<RoadDestination> candidate = nearest_road_point(*session, near, hint_v);
+            std::optional<RoadDestination> candidate;
+            if (race_->world().has_custom_map()) {
+                sim::GroundHit hit;
+                if (!session->ground().at_place(near, hit)) return false;
+                candidate = RoadDestination{hit.point, heading, hit.material};
+            } else {
+                candidate = nearest_road_point(*session, near, hint_v);
+            }
             if (!candidate || !free_roam_place_clear(*session, candidate->point)) return false;
             const float dx = candidate->point.x - other.position.x, dz = candidate->point.z - other.position.z;
             const float minimum = car_clearance(0) + car_clearance(target) + 1.0f;

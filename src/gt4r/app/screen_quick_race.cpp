@@ -391,7 +391,7 @@ private:
 
     void read_custom_maps(App& app) {
         Category cat{"Custom maps", "Arcade & Free Run", {}};
-        for (const freeroam::MapBundle& map : freeroam::discover_maps(app.data_dir())) {
+        for (const freeroam::MapBundle& map : app.custom_maps()) {
             QuickEvent q;
             q.kind = Kind::CustomMap;
             q.id = "map:" + map.id;
@@ -894,6 +894,7 @@ private:
             RaceStart start;
             start.custom_map = e.custom_map;
             start.car = car_.label, start.paint = car_.paint, start.cars = 1, start.laps = 0;
+            start.automatic = !manual_;
             start.sequence = "freerun";
             try {
                 app.push(make_race_screen(app, start));

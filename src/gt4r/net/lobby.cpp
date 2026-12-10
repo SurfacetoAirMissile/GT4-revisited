@@ -230,6 +230,13 @@ std::string Lobby::map_problem(int index) const {
     return {};
 }
 
+std::string Lobby::map_problem_for_player(u8 id) const {
+    const auto& players = session_.players();
+    for (size_t i = 0; i < players.size(); ++i)
+        if (players[i].id == id) return map_problem(int(i));
+    return {};
+}
+
 void Lobby::change_running_car(const CarChoice& choice) {
     if (!active() || !racing_) return;
     mine_.choice = choice;

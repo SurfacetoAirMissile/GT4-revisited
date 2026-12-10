@@ -172,7 +172,7 @@ private:
         } catch (const std::exception& e) {
             LOG_WARN("Online: the courses: %s", e.what());
         }
-        custom_maps_ = freeroam::discover_maps(app.data_dir());
+        custom_maps_ = app.custom_maps();
         for (const freeroam::MapBundle& map : custom_maps_)
             if (map.valid()) courses.push_back({net::custom_map_course(map.id), "Custom map: " + map.name});
         set_courses(std::move(courses));

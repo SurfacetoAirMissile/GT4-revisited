@@ -80,7 +80,7 @@ freeroam::MapBundle resolve_custom_map(App& app, const std::string& source) {
     if (source.find_first_of("/\\:") != std::string::npos || source == "." || source == "..")
         return freeroam::load_map_bundle(source);
 
-    std::vector<freeroam::MapBundle> maps = freeroam::discover_maps(app.data_dir());
+    std::vector<freeroam::MapBundle> maps = app.custom_maps();
     const auto found = std::find_if(maps.begin(), maps.end(), [&](const freeroam::MapBundle& map) { return map.id == source; });
     if (found != maps.end()) return *found;
 
@@ -438,7 +438,7 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
         m.custom_scene = std::make_unique<race::CustomScene>(gpu, *m.custom_map);
         LOG_INFO("Drive: custom map %s loaded", m.custom_map->id.c_str());
     } else if (!setup.custom_visual.empty()) {
-        const std::vector<freeroam::MapBundle> maps = freeroam::discover_maps(app.data_dir());
+        const std::vector<freeroam::MapBundle> maps = app.custom_maps();
         const auto found = std::find_if(maps.begin(), maps.end(), [&](const freeroam::MapBundle& map) {
             return map.id == setup.custom_visual && map.valid();
         });
@@ -1219,11 +1219,6 @@ void RaceWorld::step(std::span<const race::CarInput> inputs, bool hold, bool pla
         for (race::CarInput& in : held) in = {}, in.brake = 1;
         sim_->step(held, kStep);
     } else sim_->step(inputs, kStep);
-    if (!hold && session_ && impl_->custom_map && impl_->custom_map->reset_y) {
-        const std::span<const race::CarState> states = session_->cars();
-        for (size_t i = 0; i < states.size(); ++i)
-            if (states[i].position.y < *impl_->custom_map->reset_y) (void)reset_custom_car(i);
-    }
     if (field_ && session_) taken_ = std::move(driven); // (the drivers' decisions written in)
     else taken_.assign(inputs.begin(), inputs.end());
     if (!hold && pits_ && session_) pits_->after(*session_, *field_);
@@ -1289,10 +1284,18 @@ bool RaceWorld::stand_car_at(size_t car, float x, float y, float z, float headin
 
 bool RaceWorld::has_custom_map() const { return impl_ && impl_->custom_map.has_value(); }
 
+bool RaceWorld::custom_car_below_reset_height(size_t car) const {
+    return impl_ && impl_->custom_map && impl_->custom_map->reset_y && session_ && car < session_->cars().size() &&
+           session_->cars()[car].position.y < *impl_->custom_map->reset_y;
+}
+
 bool RaceWorld::reset_custom_car(size_t car) {
     if (!impl_ || !impl_->custom_map || !session_ || car >= session_->cars().size()) return false;
     const race::CarState& current = session_->cars()[car];
     const freeroam::MapBundle& map = *impl_->custom_map;
+    const auto [length, width] = car_size(car);
+    const float radius = 0.5f * std::hypot(length, width);
+    const std::span<const race::CarState> cars = session_->cars();
     float best_distance = std::numeric_limits<float>::infinity();
     const freeroam::SpawnPoint* best = nullptr;
     sim::GroundHit hit_at_best;
@@ -1300,6 +1303,20 @@ bool RaceWorld::reset_custom_car(size_t car) {
         sim::GroundHit hit;
         const course::Vec3 requested{spawn.pos[0], spawn.pos[1], spawn.pos[2]};
         if (!session_->ground().at_place(requested, hit)) continue;
+        sim::RoadGround::WallHit wall;
+        if (session_->ground().nearest_wall(hit.point, radius + 1.0f, wall) && wall.distance < radius + 0.5f) continue;
+        bool clear = true;
+        for (size_t other = 0; other < cars.size(); ++other) {
+            if (other == car) continue;
+            const auto [other_length, other_width] = car_size(other);
+            const float clearance = radius + 0.5f * std::hypot(other_length, other_width) + 1.0f;
+            const float dx = hit.point.x - cars[other].position.x, dz = hit.point.z - cars[other].position.z;
+            if (dx * dx + dz * dz < clearance * clearance) {
+                clear = false;
+                break;
+            }
+        }
+        if (!clear) continue;
         const float dx = hit.point.x - current.position.x, dz = hit.point.z - current.position.z;
         const float distance = dx * dx + dz * dz;
         if (distance < best_distance) best_distance = distance, best = &spawn, hit_at_best = hit;
@@ -2230,6 +2247,8 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const 
     Scene s;
     const bool split = half >= 0, first_view = half <= 0;
     const bool custom_scene = m.custom_scene != nullptr;
+    const bool custom_map_scene = m.custom_map.has_value();
+    const bool add_car_shadows = !custom_scene || custom_map_scene;
     s.custom_scene = custom_scene;
     s.split = split, s.hidden = hidden;
     Impl::ViewState& v = m.views[first_view ? 0 : 1];
@@ -2286,14 +2305,14 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const 
         // A car's shadows go with its body: the in-car view's own car has none (docs/formats/camera.md "In-car view").
         if (int(i) == hidden) continue;
         const race::CarVisual::ShadowView shadow_view{pose.eye, pose.near};
-        if (!custom_scene) car_visuals_[i]->add_shadow_items(m.items, cars[i], &m.lights[i], &shadow_view);
+        if (add_car_shadows) car_visuals_[i]->add_shadow_items(m.items, cars[i], &m.lights[i], &shadow_view);
     }
     if (ghost_state_ && !cars_hidden_ && !car_visuals_.empty()) {
         const RVec at{ghost_state_->position.x, ghost_state_->position.y, ghost_state_->position.z};
         m.ghost_light = race::car_light(course_->road(), env, at, at.y + 1.0f);
         const race::CarVisual::ShadowView shadow_view{pose.eye, pose.near};
         const size_t first = m.items.size();
-        if (!custom_scene) car_visuals_[0]->add_shadow_items(m.items, *ghost_state_, &m.ghost_light, &shadow_view);
+        if (add_car_shadows) car_visuals_[0]->add_shadow_items(m.items, *ghost_state_, &m.ghost_light, &shadow_view);
         set_ghost_share(m.items, first, ghost_share_, v.frame);
     }
     // The afterfire's glow on the road under each exhaust end, with the shadows.
@@ -2660,6 +2679,7 @@ void RaceWorld::render_mirror(Ui& ui, const SDL_FRect& rect, std::span<const rac
     lod_view.k = (lines * 0.5f) * (10.0f / 7.0f) / std::max(t, 1e-3f);
     m.mirror_items.clear();
     const bool custom_scene = m.custom_scene != nullptr;
+    const bool custom_map_scene = m.custom_map.has_value();
     if (custom_scene) m.custom_scene->add_items(m.mirror_items, pose.view, pose.fovy(rect.w / rect.h), rect.w / rect.h, kDepth);
     else {
         course_->add_items(m.mirror_items, pose.eye, half >= 0 ? race::CourseScene::View::HalfMirror : race::CourseScene::View::Mirror);
@@ -2670,7 +2690,7 @@ void RaceWorld::render_mirror(Ui& ui, const SDL_FRect& rect, std::span<const rac
         if (int(i) == hidden) continue;
         const race::CarLight* light = i < m.lights.size() ? &m.lights[i] : nullptr;
         const race::CarVisual::ShadowView shadow_view{pose.eye, race::kScreenNear}; // (the mirror's projection: the screen's near plane)
-        if (!custom_scene) car_visuals_[i]->add_shadow_items(m.mirror_items, cars[i], light, &shadow_view);
+        if (!custom_scene || custom_map_scene) car_visuals_[i]->add_shadow_items(m.mirror_items, cars[i], light, &shadow_view);
         const size_t first = m.mirror_items.size();
         m.add_drivers(m.mirror_items, i, cars[i], pose.eye, &lod_view);
         car_visuals_[i]->add_items(m.mirror_items, cars[i], pose.eye, half <= 0 ? kStep : 0.0f, &lod_view, true, m.motion(i));
@@ -2681,7 +2701,7 @@ void RaceWorld::render_mirror(Ui& ui, const SDL_FRect& rect, std::span<const rac
     }
     if (ghost_state_ && !car_visuals_.empty()) {
         const size_t first = m.mirror_items.size();
-        if (!custom_scene) {
+        if (!custom_scene || custom_map_scene) {
             const race::CarVisual::ShadowView shadow_view{pose.eye, race::kScreenNear};
             car_visuals_[0]->add_shadow_items(m.mirror_items, *ghost_state_, &m.ghost_light, &shadow_view);
         }
