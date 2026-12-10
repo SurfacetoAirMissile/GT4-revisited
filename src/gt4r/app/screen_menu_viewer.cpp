@@ -14,6 +14,7 @@
 #include "gt4r/app/menu_movies.h"
 #include "gt4r/app/screen_saves.h"
 #include "gt4r/app/sale_car_publisher.h"
+#include "gt4r/app/save_snapshot.h"
 #include "gt4r/menu/app_button.h"
 #include "gt4r/menu/game_internal.h"
 #include "gt4r/menu/keyboard_typing.h"
@@ -291,6 +292,16 @@ private:
         last_sale_page_ = page, last_sale_focus_ = focus, last_sale_enabled_ = enabled;
     }
 
+    void upload_save_snapshots_if_due(App& app, double dt) {
+        if (!player_ || !runtime_ || app.race_upload_server().empty()) return;
+        save_snapshot_elapsed_ += dt;
+        const double cadence = save_snapshot_builder_ && save_snapshot_builder_->prepared() ? 30.0 : 5.0;
+        if (save_snapshot_elapsed_ < cadence) return;
+        save_snapshot_elapsed_ = 0;
+        if (!save_snapshot_builder_) save_snapshot_builder_ = std::make_unique<SaveSnapshotBuilder>(*runtime_);
+        if (std::optional<SaveSnapshotSet> snapshots = save_snapshot_builder_->build()) app.set_save_snapshots(*snapshots);
+    }
+
     void open(App& app) {
         if (projects_.empty()) return;
         const Entry& e = projects_[size_t(project_sel_)];
@@ -316,6 +327,8 @@ private:
     // game starts with; else the project selected, in the world the main script sets up.
     void run(App& app, bool from_boot) {
         try {
+            save_snapshot_builder_.reset();
+            save_snapshot_elapsed_ = 0;
             menu::Runtime::Config config;
             gt3r::Vfs* vfs = app.vfs();
             config.list = [vfs](const std::string& folder) { return vfs->list_dir(folder); };
@@ -467,6 +480,7 @@ private:
         release_pictures();
         gate_on_ = false;
         menu::text_measure().measure = nullptr;
+        save_snapshot_builder_.reset();
         movies_.reset(), cars_.reset(), models_.reset(), slides_.reset(), loading_.reset(), advertise_.reset(), live_drawer_.reset(), online_.reset(), runtime_.reset(), race_.reset();
         if (app_)
             if (audio::AppSound* sound = app_->sound()) sound->stop();
@@ -552,6 +566,7 @@ private:
                 if (!(menu::transition_defers_focus(transition) && (phase == 0 || phase == 1))) cursor_.step(*runtime_);
             }
             publish_sale_car_if_due(app, dt);
+            upload_save_snapshots_if_due(app, dt);
             if (timing_) uneven_ += steps != 1;
             if (loading_) loading_->step(float(steps) / 60.0f);
             if (timing_ && double(SDL_GetTicksNS() - u0) / 1e6 > 20) LOG_INFO("Menu timing: the scripts took %.1f ms", double(SDL_GetTicksNS() - u0) / 1e6);
@@ -1080,6 +1095,8 @@ private:
     std::vector<std::shared_ptr<LiveWidget>> pages_;
     RowPointer mouse_; // the lists'
     std::unique_ptr<menu::Runtime> runtime_;
+    std::unique_ptr<SaveSnapshotBuilder> save_snapshot_builder_;
+    double save_snapshot_elapsed_ = 0;
     u32 mods_seen_ = 0; // App::mods_generation when the menus last looked
     // Typing on the page's own keyboard: SDL's text input on while the page has one (the engine's start_text_input with the
     // game's keyboard: the system's screen keyboard stays closed), the letters and the typing keys held.

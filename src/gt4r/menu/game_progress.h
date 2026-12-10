@@ -43,10 +43,17 @@ struct ProgressReport {
     std::vector<std::string> steps; // what was done, a line each
 };
 
+struct CompletionStatistics {
+    int completion_permille = -1;
+    int aspec_points = 0;
+};
+
 // The game's completion as Gran Turismo mode's script works it out (getRaceEventRecordStatistics,
 // its cached figure dropped first): race wins per mille of all the events' races and the
 // missions; -1 when Gran Turismo mode's project is not loaded.
 int completion_permille(Runtime& rt);
+// Both figures returned by the same script call; -1 completion means Gran Turismo mode is not loaded.
+CompletionStatistics completion_statistics(Runtime& rt);
 
 // `rt` is made with a data folder whose memory card holds no game yet (`<data>/memorycard/`).
 // On return the card holds the game, saved.

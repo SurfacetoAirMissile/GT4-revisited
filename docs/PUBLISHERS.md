@@ -25,7 +25,7 @@ time in milliseconds of the last write; a companion should use it to recognize a
 by a crash.
 
 `recent-races.json` is a persistent ring of completed runs, not a current-state snapshot. It is
-written while **Live data publishers** is on or a **Race history upload** server is set. Turning
+written while **Live data publishers** is on or a **Home server uploads** address is set. Turning
 both off stops new entries and leaves the existing history intact. The file always has 50 `races`
 slots; empty slots are `null`.
 Slot 0 receives race 1, slot 1 race 2, and so on; race 51 replaces slot 0. `total_races` is the
@@ -119,9 +119,40 @@ along the course. Times are milliseconds, distances meters, speeds meters per se
 per hour as named, fuel liters, and lateral acceleration g. Unavailable values are `null` or empty
 arrays.
 
-## Race history upload (`gt4r.race-upload.v1`)
+## Server uploads
 
-In **Settings > Disc & saves > This app > Race history upload**, entering a numeric IP address opts
+Entering an address in **Settings > Disc & saves > This app > Home server uploads** opts in to
+outbound HTTP uploads. The address and port setting are shared by all uploads. Race history uses
+`POST /api/races`; current save state is sent as three independent snapshots:
+
+| Endpoint | Schema | Contents |
+| --- | --- | --- |
+| `POST /api/status` | `gt4r.status-snapshot.v1` | Career status, completion, points, licenses, mileage and day. |
+| `POST /api/garage` | `gt4r.garage-snapshot.v1` | Every occupied garage slot, including readable car names and condition. |
+| `POST /api/events` | `gt4r.events-snapshot.v1` | Every event and race, with readable names and recorded completion/results. |
+
+Each snapshot has a `client` object (`id`, `player_name`, `game_version`) and a common `save`
+object (`username`, `garage_key`, `garage_serial`, and `day_number`). The endpoint's own section is
+named `status`, `garage`, or `events`. Requests are sent only while a Gran Turismo 4 save is active.
+The snapshots are refreshed from the live game about every 30 seconds; each endpoint is uploaded
+only when its content changes. Failed endpoints retry independently with backoff. They are current
+state, not an event log: the server should upsert by `(client.id, save.garage_key)` and use the
+server's receipt time to order updates. A lost response can cause the same body to be sent again.
+
+Status reports completion in permille and percent; the win ratio is first-place finishes divided
+by all finished races. The six-element `finishes_by_place` array is ordered first through sixth.
+`licenses` contains each category's held state, medal counts, and each test's label, name, medal and
+best time. Garage entries include the car's stable label and display name, paint, power, weight,
+acquisition day, odometer in meters and the selected display unit, condition, and whether it is the
+driven car. Event entries include stable codes and display names, `entered`, `completed`, and `won`
+flags; championship series place; and each race's label, course name, best place and A-spec points.
+`best_place` and `series_place` are one-based; `null` means no classified place.
+
+The receiver contract and example bodies are in [GAME_STATE_SERVER.md](GAME_STATE_SERVER.md).
+
+### Race history (`gt4r.race-upload.v1`)
+
+In **Settings > Disc & saves > This app > Home server uploads**, entering a numeric IP address opts
 in to sending race history to that server. Enter an IPv4 address, an IPv6 address, or an address
 with a port; the default port is 47650. For an IPv6 address with a custom port, use `[address]:port`.
 The game sends `POST /api/races` over HTTP with `Content-Type: application/json`. The request body

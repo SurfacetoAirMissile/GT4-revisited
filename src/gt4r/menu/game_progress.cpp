@@ -173,16 +173,21 @@ struct Driver {
 
 } // namespace
 
-int completion_permille(Runtime& rt) {
+CompletionStatistics completion_statistics(Runtime& rt) {
     const std::shared_ptr<script::Module> m = rt.vm().lookup("GTmodeProject").as<script::Module>();
     const Value f = rt.vm().lookup("GTmodeProject::getRaceEventRecordStatistics");
-    if (!m || f.kind != script::Kind::Function) return -1;
+    if (!m || f.kind != script::Kind::Function) return {};
     for (const char* cached : {"cached_achievement", "cached_aspec_score"})
         if (const std::shared_ptr<script::Variable> v = m->find(cached)) v->value = {};
     const Value r = rt.vm().call(f, {});
     const std::vector<Value>* items = r.items();
-    return items && !items->empty() ? int((*items)[0].as_float()) : -1;
+    CompletionStatistics out;
+    if (items && !items->empty()) out.completion_permille = int((*items)[0].as_float());
+    if (items && items->size() > 1) out.aspec_points = int((*items)[1].as_float());
+    return out;
 }
+
+int completion_permille(Runtime& rt) { return completion_statistics(rt).completion_permille; }
 
 ProgressPlan default_progress_plan(Runtime& rt) {
     ProgressPlan plan;

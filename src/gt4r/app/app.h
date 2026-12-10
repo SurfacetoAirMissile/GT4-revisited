@@ -12,6 +12,7 @@
 #include "gt4r/app/pipeline_warm.h"
 #include "gt4r/app/live_publishers.h"
 #include "gt4r/app/race_history_upload.h"
+#include "gt4r/app/snapshot_upload.h"
 #include "gt4r/video/video_recorder.h"
 #include "gt4r/audio/app_sound.h"
 #include "gt4r/audio/your_music.h"
@@ -34,6 +35,7 @@
 
 #include <functional>
 #include <chrono>
+#include <array>
 #include <map>
 #include <memory>
 #include <optional>
@@ -53,6 +55,7 @@ class App;
 namespace net {
 struct PresenceText; // net/presence_text.h
 }
+struct SaveSnapshotSet; // app/save_snapshot.h
 
 class Screen {
 public:
@@ -262,7 +265,8 @@ public:
     void set_publishers_enabled(bool enabled);
     std::string race_upload_server() const { return config_.get("publishers", "upload_server").value_or(""); }
     bool set_race_upload_server(std::string server, std::string* error = nullptr);
-    std::string race_upload_status() const;
+    std::string upload_status() const;
+    void set_save_snapshots(const SaveSnapshotSet& snapshots);
     LivePublishers& publishers() { return publishers_; }
     const MenuInput& menu() const { return menu_; }
     MenuInput& menu() { return menu_; } // (a page that types text suppresses the keys typed)
@@ -305,6 +309,7 @@ private:
     gt3r::PadState scripted_keys(); // this frame's --keys press, none when the script is done
     void write_stats(double frame_ms);
     void poll_race_upload();
+    void poll_snapshot_upload();
     void ensure_race_upload_client_id();
     // (app_settings.cpp)
     void layout_ui(bool game, bool view = false);
@@ -392,6 +397,14 @@ private:
     gt3r::IniDocument config_;
     LivePublishers publishers_;
     RaceHistoryUpload race_history_upload_;
+    SnapshotUpload snapshot_upload_;
+    struct SnapshotUploadState {
+        std::string json, hash, acknowledged_hash, error;
+        std::chrono::steady_clock::time_point retry_at{};
+        std::chrono::seconds backoff{60};
+    };
+    std::array<SnapshotUploadState, 3> snapshot_uploads_{};
+    int snapshot_uploading_channel_ = -1;
     std::chrono::steady_clock::time_point race_upload_retry_at_{};
     std::chrono::seconds race_upload_backoff_{60};
     size_t race_upload_batch_count_ = 0;

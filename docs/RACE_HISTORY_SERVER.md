@@ -1,6 +1,7 @@
 # GT4R race-history upload: server contract
 
 This document is the complete receiver-side contract for GT4R's optional race-history uploader.
+The separate current-save endpoints are documented in [GAME_STATE_SERVER.md](GAME_STATE_SERVER.md).
 The server stores completed race records in a shared pool. GT4R only makes outbound requests; it
 does not run a listener or host the pool.
 
@@ -63,7 +64,7 @@ require a response body. Keep response headers below that limit.
 
 Because requests are plain HTTP and unauthenticated, expose this endpoint only on a trusted network
 such as the players' Tailscale network. The game sends no request until the player enters a server
-address in **Settings > Disc & saves > This app > Race history upload**.
+address in **Settings > Disc & saves > This app > Home server uploads**.
 
 ## Request JSON
 

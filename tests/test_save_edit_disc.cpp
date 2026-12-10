@@ -6,7 +6,9 @@
 
 #include "orig.h"
 #include "save_check.h"
+#include "formats/json.h"
 
+#include "gt4r/app/save_snapshot.h"
 #include "gt4r/formats/db/specdb.h"
 #include "gt4r/menu/save_editor.h"
 #include "gt4r/menu/save_editor_prologue.h"
@@ -137,6 +139,38 @@ TEST(disc_save_edit_lists) {
     ed.completion(), ed.aspec_points(), ed.bspec(), ed.course_records(), ed.presents_waiting();
     for (const SaveEditor::License& l : ed.licenses()) ed.license_held(l);
     CHECK(!e.changed());
+}
+
+TEST(disc_save_snapshot_sections) {
+    Disc* disc = gt4_disc();
+    if (!disc) SKIP("set GT4R_DISC to a Gran Turismo 4 disc");
+    Edit e(*disc, "gt4r-test-save-snapshot");
+    CHECK(e.doc.has_value() && e.editor);
+    if (!e.doc || !e.editor) return;
+    SaveEditor& editor = *e.editor;
+    editor.state().valid_game_data = true;
+    CHECK(editor.add_car("panda_super_ie_90", 0) >= 0);
+    CHECK(!editor.events().empty() && !editor.events()[0].events.empty());
+    const SaveEditor::Event& first = editor.events()[0].events[0];
+    editor.set_won(first, true);
+
+    gt4r::SaveSnapshotBuilder builder(editor.runtime());
+    const std::optional<gt4r::SaveSnapshotSet> snapshots = builder.build();
+    CHECK(snapshots.has_value());
+    if (!snapshots) return;
+    const gt3r::json::Value save = gt3r::json::Value::parse(snapshots->save_json);
+    const gt3r::json::Value status = gt3r::json::Value::parse(snapshots->status_json);
+    const gt3r::json::Value garage = gt3r::json::Value::parse(snapshots->garage_json);
+    const gt3r::json::Value events = gt3r::json::Value::parse(snapshots->events_json);
+    CHECK(save["username"].string() == editor.state().username);
+    CHECK(status.has("completion_permille") && status.has("aspec_points") && status.has("licenses"));
+    CHECK(status["licenses"].size() == editor.licenses().size());
+    CHECK(garage.size() == size_t(editor.state().garage_count()));
+    CHECK(garage.size() == 1 && garage[0]["label"].string() == "panda_super_ie_90" && !garage[0]["name"].string().empty());
+    CHECK(events.size() == editor.events().size());
+    CHECK(events[0]["events"][0]["code"].string() == first.code);
+    CHECK(events[0]["events"][0]["name"].string() == first.name);
+    CHECK(events[0]["events"][0]["won"].boolean());
 }
 
 TEST(disc_save_edit_career_and_records) {

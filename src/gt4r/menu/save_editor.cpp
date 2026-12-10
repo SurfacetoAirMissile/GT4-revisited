@@ -58,8 +58,10 @@ int ranking_of(const std::string& label) {
 
 SaveEditor::SaveEditor(FileReader read, RuntimeConfig config) : read_(read) {
     config.data_dir.clear(); // no card, no options file: the state is the save's alone
-    rt_ = std::make_unique<Runtime>(std::move(read), std::move(config));
+    owned_rt_ = std::make_unique<Runtime>(std::move(read), std::move(config));
+    rt_ = owned_rt_.get();
 }
+SaveEditor::SaveEditor(Runtime& runtime) : rt_(&runtime) {}
 SaveEditor::~SaveEditor() = default;
 
 GameNatives& SaveEditor::natives() {
@@ -120,6 +122,13 @@ void SaveEditor::start(const GameState& loaded) {
         if (!state().options.count(name)) state().options[name] = value;
 }
 
+bool SaveEditor::prepare_read_only() {
+    if (lookup("GTmodeProject::getRaceEventRecordStatistics").kind != Kind::Function) return false;
+    natives().db();
+    read_cars(), read_licenses(), read_events();
+    return true;
+}
+
 // ---- Career -------------------------------------------------------------------------------------------------------------------
 
 void SaveEditor::set_name(const std::string& v) {
@@ -141,14 +150,12 @@ void SaveEditor::set_days(int v) {
 
 int SaveEditor::completion() {
     rt_->vm().instructions = 0;
-    return completion_permille(*rt_);
+    return completion_statistics(*rt_).completion_permille;
 }
 
 int SaveEditor::aspec_points() {
-    completion(); // (the scripts' kept figures dropped)
-    const Value r = call(lookup("GTmodeProject::getRaceEventRecordStatistics"));
-    const std::vector<Value>* items = r.items();
-    return items && items->size() > 1 ? int((*items)[1].as_float()) : 0;
+    rt_->vm().instructions = 0;
+    return completion_statistics(*rt_).aspec_points;
 }
 
 SaveEditor::BSpec SaveEditor::bspec() {

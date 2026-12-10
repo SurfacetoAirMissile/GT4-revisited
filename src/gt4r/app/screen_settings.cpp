@@ -701,7 +701,7 @@ private:
             if (r != gt3r::TextKeyboard::Result::Done) return;
             std::string error;
             if (!app.set_race_upload_server(std::move(name), &error)) say(error, true);
-            else say(app.race_upload_server().empty() ? "Race history uploads are off." : "Race history upload address saved.");
+            else say(app.race_upload_server().empty() ? "Server uploads are off." : "Server address saved.");
             return;
         }
         if (r != gt3r::TextKeyboard::Result::Done || name.empty()) return;
@@ -772,16 +772,16 @@ private:
         });
         rows_.choice("Live data publishers", {"Off", "On"}, app.publishers_enabled(), [a](size_t i) { a->set_publishers_enabled(i == 1); });
         rows_.info("Publisher files", app.data_dir() + "publishers/used-car.json, race.json, and recent-races.json");
-        rows_.heading("Race history upload");
+        rows_.heading("Home server uploads");
         const std::string upload_server = app.race_upload_server();
-        rows_.action("Server IP", upload_server.empty() ? "Off" : upload_server, upload_server.empty() ? "enter an address" : "change the address", [this, upload_server] {
+        rows_.action("Server address", upload_server.empty() ? "Off" : upload_server, upload_server.empty() ? "enter an address" : "change the address", [this, upload_server] {
             naming_ = true, naming_started_ = false, upload_server_editing_ = true, typed_text_ = upload_server, typed_ = gt3r::TextKeyboard::Result::None;
-            if (!Ui::prompts_keyboard()) keys_.open("Race history server", "Use address", false, gt3r::TextKeyboard::Layout::Text);
+            if (!Ui::prompts_keyboard()) keys_.open("Home server address", "Use address", false, gt3r::TextKeyboard::Layout::Text);
         });
-        if (!upload_server.empty()) rows_.action("Stop uploading", "keeps the local race history", "turn off", [a] { a->set_race_upload_server(""); });
-        rows_.info("Upload status", app.race_upload_status());
-        rows_.info("Included", "Race results and your online name; other online players' names may be in results.");
-        rows_.info("Transfer", "HTTP; saved and retried while offline. No login is used.");
+        if (!upload_server.empty()) rows_.action("Stop uploading", "keeps local race history", "turn off", [a] { a->set_race_upload_server(""); });
+        rows_.info("Upload status", app.upload_status());
+        rows_.info("Included", "Garage, game status, event results, and race history; car and event names are included.");
+        rows_.info("Transfer", "HTTP; failed uploads retry later. No login is used.");
         rows_.info("Port", "47650 by default; IPv6 custom ports use [address]:port.");
         rows_.action("Data folder", app.data_dir(), "open it", [this, a] { show(*a, a->data_dir()); });
         rows_.action("Screenshots (F12)", "", "open the folder", [this, a] {

@@ -193,12 +193,16 @@ bool parse_race_upload_target(std::string_view text, RaceUploadTarget& target, s
     return true;
 }
 
-RaceUploadResponse post_race_history(std::string_view server, std::string_view json, int timeout_ms, const std::atomic<bool>* cancel) {
+RaceUploadResponse post_json(std::string_view server, std::string_view path, std::string_view json, int timeout_ms, const std::atomic<bool>* cancel) {
     RaceUploadResponse result;
     RaceUploadTarget target;
     if (!parse_race_upload_target(server, target, &result.error)) return result;
+    if (path.empty() || path.front() != '/' || path.find_first_of(" \r\n") != std::string_view::npos) {
+        result.error = "request path must be an absolute HTTP path";
+        return result;
+    }
     if (json.size() > 16 * 1024 * 1024) {
-        result.error = "race batch is too large";
+        result.error = "JSON document is too large";
         return result;
     }
 
@@ -248,7 +252,7 @@ RaceUploadResponse post_race_history(std::string_view server, std::string_view j
     }
 
     const std::string host_header = (target.host.find(':') != std::string::npos ? "[" + target.host + "]:" : target.host + ":") + std::to_string(target.port);
-    std::string request = "POST " + std::string(kRaceUploadPath) + " HTTP/1.1\r\nHost: " + host_header +
+    std::string request = "POST " + std::string(path) + " HTTP/1.1\r\nHost: " + host_header +
                           "\r\nContent-Type: application/json\r\nAccept: application/json\r\nConnection: close\r\nContent-Length: " +
                           std::to_string(json.size()) + "\r\n\r\n";
     request.append(json);
@@ -293,6 +297,10 @@ RaceUploadResponse post_race_history(std::string_view server, std::string_view j
     }
     result.error = "server response headers are too large";
     return result;
+}
+
+RaceUploadResponse post_race_history(std::string_view server, std::string_view json, int timeout_ms, const std::atomic<bool>* cancel) {
+    return post_json(server, kRaceUploadPath, json, timeout_ms, cancel);
 }
 
 } // namespace gt4r::net

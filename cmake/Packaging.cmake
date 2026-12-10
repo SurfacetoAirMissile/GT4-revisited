@@ -121,7 +121,8 @@ if(TARGET gt4tool)
 endif()
 set(_docs ${CMAKE_SOURCE_DIR}/README.md ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/THIRD-PARTY-NOTICES.md)
 # The players' guide, in docs/ beside README.md as README links it.
-set(_player_docs ${CMAKE_SOURCE_DIR}/docs/PLAYING.md ${CMAKE_SOURCE_DIR}/docs/SAVE_EDITOR.md ${CMAKE_SOURCE_DIR}/docs/PUBLISHERS.md)
+set(_player_docs ${CMAKE_SOURCE_DIR}/docs/PLAYING.md ${CMAKE_SOURCE_DIR}/docs/SAVE_EDITOR.md ${CMAKE_SOURCE_DIR}/docs/PUBLISHERS.md
+    ${CMAKE_SOURCE_DIR}/docs/GAME_STATE_SERVER.md ${CMAKE_SOURCE_DIR}/docs/RACE_HISTORY_SERVER.md)
 set(_fonts ${GT3R_DIR}/third_party/fonts)
 
 if(APPLE)

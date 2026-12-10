@@ -4,6 +4,7 @@
 #include "gt4r/app/launcher.h"
 #include "gt4r/app/online.h"
 #include "gt4r/app/presence.h"
+#include "gt4r/app/save_snapshot.h"
 #include "gt4r/app/updates.h"
 
 #include "gt4r/input/player_controls.h"
@@ -16,6 +17,7 @@
 #include "base/file.h"
 #include "base/log.h"
 #include "base/log_file.h"
+#include "base/sha256.h"
 #include "formats/png_writer.h"
 #include "formats/texture_pack.h"
 #include "game/gt_save.h"
@@ -112,6 +114,15 @@ std::uint64_t upload_acknowledged_through(const gt3r::IniDocument& config) {
     std::uint64_t number = 0;
     const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
     return parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size() ? number : 0;
+}
+
+constexpr std::array<const char*, 3> kSnapshotAckKeys = {"status_snapshot_ack_hash", "garage_snapshot_ack_hash", "events_snapshot_ack_hash"};
+constexpr std::array<const char*, 3> kSnapshotPaths = {net::kStatusSnapshotPath, net::kGarageSnapshotPath, net::kEventsSnapshotPath};
+constexpr std::array<const char*, 3> kSnapshotSections = {"status", "garage", "events"};
+constexpr std::array<const char*, 3> kSnapshotSchemas = {"gt4r.status-snapshot.v1", "gt4r.garage-snapshot.v1", "gt4r.events-snapshot.v1"};
+
+std::string hash_text(std::string_view text) {
+    return gt3r::sha256_hex(gt3r::ByteSpan(reinterpret_cast<const gt3r::u8*>(text.data()), text.size()));
 }
 
 // The process's resident memory in bytes (0 where it is not read).
@@ -275,6 +286,13 @@ bool App::init(int argc, char** argv) {
         config_.set("publishers", "upload_acknowledged_through", "0");
         save_config();
     }
+    if (config_.get("publishers", "snapshot_ack_server").value_or("") != configured_upload_server) {
+        config_.set("publishers", "snapshot_ack_server", configured_upload_server);
+        for (const char* key : kSnapshotAckKeys) config_.set("publishers", key, "");
+        save_config();
+    }
+    for (size_t i = 0; i < snapshot_uploads_.size(); ++i)
+        snapshot_uploads_[i].acknowledged_hash = config_.get("publishers", kSnapshotAckKeys[i]).value_or("");
     if (!configured_upload_server.empty() && upload_acknowledged_through(config_) > publishers_.recent_race_count()) {
         // The local history file may have been cleared or recovered from corruption. Its race
         // sequence has restarted, so an older upload marker must not suppress new entries.
@@ -563,6 +581,14 @@ bool App::set_race_upload_server(std::string server, std::string* error) {
     config_.set("publishers", "upload_server", server);
     config_.set("publishers", "upload_ack_server", server);
     config_.set("publishers", "upload_acknowledged_through", "0");
+    config_.set("publishers", "snapshot_ack_server", server);
+    for (size_t i = 0; i < snapshot_uploads_.size(); ++i) {
+        config_.set("publishers", kSnapshotAckKeys[i], "");
+        snapshot_uploads_[i].acknowledged_hash.clear();
+        snapshot_uploads_[i].error.clear();
+        snapshot_uploads_[i].retry_at = std::chrono::steady_clock::now();
+        snapshot_uploads_[i].backoff = std::chrono::seconds(60);
+    }
     publishers_.set_recent_history_enabled(!server.empty());
     race_upload_error_.clear();
     race_upload_backoff_ = std::chrono::seconds(60);
@@ -578,14 +604,58 @@ void App::ensure_race_upload_client_id() {
     save_config();
 }
 
-std::string App::race_upload_status() const {
+std::string App::upload_status() const {
     const std::string server = race_upload_server();
     if (server.empty()) return "Off";
     const size_t waiting = publishers_.recent_race_count_after(upload_acknowledged_through(config_));
-    if (race_history_upload_.busy()) return "Sending " + std::to_string(race_upload_batch_count_) + (race_upload_batch_count_ == 1 ? " race" : " races");
-    if (!race_upload_error_.empty()) return std::to_string(waiting) + (waiting == 1 ? " race waiting; retrying" : " races waiting; retrying");
-    if (waiting) return std::to_string(waiting) + (waiting == 1 ? " race waiting" : " races waiting");
-    return "Up to date";
+    std::string status = "Races: ";
+    if (race_history_upload_.busy()) status += "sending " + std::to_string(race_upload_batch_count_);
+    else if (!race_upload_error_.empty()) status += std::to_string(waiting) + " waiting; retrying";
+    else if (waiting) status += std::to_string(waiting) + " waiting";
+    else status += "up to date";
+    static constexpr std::array<const char*, 3> names = {"Status", "Garage", "Events"};
+    for (size_t i = 0; i < snapshot_uploads_.size(); ++i) {
+        const SnapshotUploadState& state = snapshot_uploads_[i];
+        status += "; ";
+        status += names[i];
+        status += ": ";
+        if (snapshot_uploading_channel_ == int(i) && snapshot_upload_.busy()) status += "sending";
+        else if (state.json.empty()) status += "waiting for game data";
+        else if (!state.error.empty()) status += "retrying";
+        else if (!state.hash.empty() && state.hash == state.acknowledged_hash) status += "up to date";
+        else status += "waiting";
+    }
+    return status;
+}
+
+void App::set_save_snapshots(const SaveSnapshotSet& snapshots) {
+    if (race_upload_server().empty()) return;
+    try {
+        gt3r::json::Value client = gt3r::json::Value::empty_object();
+        client.set("id", gt3r::json::Value::of_string(config_.get("publishers", "upload_client_id").value_or("")));
+        client.set("player_name", gt3r::json::Value::of_string(net::online_name(config_.get("online", "name"))));
+        client.set("game_version", gt3r::json::Value::of_string(GT4R_VERSION));
+        const gt3r::json::Value save = gt3r::json::Value::parse(snapshots.save_json);
+        const std::array<const std::string*, 3> sections = {&snapshots.status_json, &snapshots.garage_json, &snapshots.events_json};
+        for (size_t i = 0; i < snapshot_uploads_.size(); ++i) {
+            gt3r::json::Value document = gt3r::json::Value::empty_object();
+            document.set("schema", gt3r::json::Value::of_string(kSnapshotSchemas[i]));
+            document.set("client", client);
+            document.set("save", save);
+            document.set(kSnapshotSections[i], gt3r::json::Value::parse(*sections[i]));
+            std::string json = document.dump();
+            const std::string hash = hash_text(json);
+            SnapshotUploadState& state = snapshot_uploads_[i];
+            if (state.hash == hash) continue;
+            state.json = std::move(json);
+            state.hash = hash;
+            state.error.clear();
+            state.retry_at = std::chrono::steady_clock::now();
+            state.backoff = std::chrono::seconds(60);
+        }
+    } catch (const std::exception& ex) {
+        LOG_WARN("Could not build game-state upload documents: %s", ex.what());
+    }
 }
 
 void App::poll_race_upload() {
@@ -642,6 +712,47 @@ void App::poll_race_upload() {
     if (!race_history_upload_.start(server, batch.dump(), highest, races.size())) {
         race_upload_error_ = "upload worker is busy";
         race_upload_retry_at_ = now + std::chrono::seconds(60);
+    }
+}
+
+void App::poll_snapshot_upload() {
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    if (std::optional<SnapshotUpload::Result> result = snapshot_upload_.take()) {
+        snapshot_uploading_channel_ = -1;
+        if (result->channel < 0 || size_t(result->channel) >= snapshot_uploads_.size()) return;
+        SnapshotUploadState& state = snapshot_uploads_[size_t(result->channel)];
+        const std::string current_server = race_upload_server();
+        if (result->server != current_server) {
+            state.retry_at = now;
+        } else if (result->accepted) {
+            state.acknowledged_hash = result->hash;
+            config_.set("publishers", kSnapshotAckKeys[size_t(result->channel)], result->hash);
+            save_config();
+            state.error.clear();
+            state.backoff = std::chrono::seconds(60);
+            state.retry_at = now;
+            LOG_INFO("Game-state upload: server accepted %s snapshot", kSnapshotSections[size_t(result->channel)]);
+        } else {
+            state.error = result->error;
+            LOG_WARN("Game-state upload to %s failed: %s", result->server.c_str(), result->error.c_str());
+            state.retry_at = now + state.backoff;
+            state.backoff = std::min(state.backoff * 2, std::chrono::seconds(15 * 60));
+        }
+    }
+
+    const std::string server = race_upload_server();
+    if (server.empty() || snapshot_upload_.busy()) return;
+    for (size_t i = 0; i < snapshot_uploads_.size(); ++i) {
+        SnapshotUploadState& state = snapshot_uploads_[i];
+        if (state.json.empty() || state.hash.empty() || state.hash == state.acknowledged_hash || now < state.retry_at) continue;
+        if (!snapshot_upload_.start(int(i), server, kSnapshotPaths[i], state.hash, state.json)) {
+            state.error = "upload worker is busy";
+            state.retry_at = now + std::chrono::seconds(60);
+            return;
+        }
+        snapshot_uploading_channel_ = int(i);
+        state.error.clear();
+        return;
     }
 }
 
@@ -855,6 +966,7 @@ SDL_AppResult App::iterate() {
     apply_screen_changes();
     updates().poll(*this);
     poll_race_upload();
+    poll_snapshot_upload();
     music_.poll();
     // (the song a run ended on, for the next run's [music] next_race = same, and the next start's)
     if (const std::string last = music_.last_song().text(); !last.empty() && last != config_.get("music", "race_song").value_or("")) {
@@ -1167,6 +1279,7 @@ void App::shutdown() {
     screens_.clear(); // (screens stop their streams before the audio and the disc go)
     pending_.clear();
     race_history_upload_.shutdown();
+    snapshot_upload_.shutdown();
     publishers_.shutdown();
     course_ahead_.forget();
     music_.library().cancel(); // (a scan's and the measuring's threads)

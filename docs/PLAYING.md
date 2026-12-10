@@ -174,9 +174,10 @@ Every change is applied at once and kept in `config.ini`; the 3D renderer is tak
   machine and over the local network is never blocked. When a launcher that installs and updates the game started it
   (`RECOMPLAUNCHER=1`, as RecompLauncher sets), the launcher brings the updates: the check (*Online version check* there)
   only tells you when online races need a newer version, in a window with OK alone, and there is no *Download update*.
-  Under *This app*, *Race history upload* can send finished races to an IP address you enter (port 47650 by default). It also
-  sends your online name and race entries' player names to that server over HTTP; uploads retry when the server is offline.
-  Remove the address to stop uploads. See [Live publishers](PUBLISHERS.md) for the request format and the local 50-race limit.
+  Under *This app*, *Home server uploads* can send finished races and current GT4 status, garage and event records to an IP
+  address you enter (port 47650 by default). Uploads use HTTP and retry when the server is offline. Race results may include
+  other online players' names. Remove the address to stop uploads. See [Live publishers](PUBLISHERS.md) for the request formats
+  and the local 50-race limit.
 - *Mods*: below.
 
 ```

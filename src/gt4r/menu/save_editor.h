@@ -27,9 +27,13 @@ class SaveEditor {
 public:
     // `config`: as the menus' (its data folder is not used: nothing is loaded or kept). Throws as Runtime does.
     SaveEditor(FileReader read, RuntimeConfig config);
+    // Read-only view over a live menu runtime. `prepare_read_only` waits for GT mode to load and
+    // reads its car, license, and event labels without replacing the runtime's game state.
+    explicit SaveEditor(Runtime& runtime);
     ~SaveEditor();
     // The game to edit: Gran Turismo mode's project is loaded for its options (its zone's lists), then the state put in.
     void start(const GameState& loaded);
+    bool prepare_read_only();
     GameState& state() { return rt_->game(); }
     const GameState& state() const { return rt_->game(); }
     Runtime& runtime() { return *rt_; }
@@ -272,7 +276,8 @@ public:
 
 private:
     friend class CarDatabase; // (the Car database's facts: car_database.h)
-    std::unique_ptr<Runtime> rt_;
+    std::unique_ptr<Runtime> owned_rt_;
+    Runtime* rt_ = nullptr;
     FileReader read_;
     std::string started_zone_;
     bool started_ = false;

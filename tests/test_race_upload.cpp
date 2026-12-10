@@ -196,4 +196,14 @@ TEST(race_upload_posts_json_and_requires_2xx) {
         CHECK(!response.accepted);
         CHECK(response.status_code == 503);
     }
+    {
+        FakeHttpServer server(204);
+        CHECK(server.ready());
+        const auto response = gt4r::net::post_json("127.0.0.1:" + std::to_string(server.port()), gt4r::net::kGarageSnapshotPath, payload, 3000);
+        server.finish();
+        CHECK(response.accepted);
+        CHECK(server.request().find("POST /api/garage HTTP/1.1\r\n") == 0);
+        CHECK(server.request().substr(server.request().find("\r\n\r\n") + 4) == payload);
+    }
+    CHECK(!gt4r::net::post_json("127.0.0.1", "/api/garage\r\nInjected: yes", payload, 100).accepted);
 }
