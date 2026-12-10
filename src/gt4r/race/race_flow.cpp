@@ -47,7 +47,12 @@ int start_crossings(float v, float lap_length, std::span<const float> sectors, f
     return v < lap_length * 0.5f ? 1 : 0;
 }
 
-void RaceFlow::begin(const FlowSetup& setup, std::span<const CarState> cars) {
+void RaceFlow::begin(const FlowSetup& given, std::span<const CarState> cars) {
+    FlowSetup setup = given;
+    if (setup.free_roam) {
+        setup.laps = 0, setup.limit_ms = 0, setup.no_lap = true;
+        setup.start = StartType::None, setup.start_seconds = 0;
+    }
     setup_ = setup;
     cars_.assign(cars.size(), CarRecord{});
     for (size_t i = 0; i < cars.size(); ++i) {

@@ -55,6 +55,8 @@ Bytes encode_member(const Member& m, bool host) {
     if (m.choice) write_choice(w, *m.choice);
     // The host's tire rule after the rest (a reader that knows none stops before it): u8 'T', u16 the kinds allowed.
     if (host && m.limits.tires != kAllTires) w.u8_('T'), w.u16_(m.limits.tires);
+    // The host's room rules after that: u8 'F', u8 the flags (1 free roam, 2 fuel, 4 collisions).
+    if (host) w.u8_('F'), w.u8_(u8((m.rules.free_roam ? 1 : 0) | (m.rules.fuel ? 2 : 0) | (m.rules.collisions ? 4 : 0)));
     return w.data;
 }
 
@@ -88,7 +90,14 @@ std::optional<Member> decode_member(ByteSpan data) {
     } else if (r.ok() && r.remaining() > 0) {
         next = r.u8_();
     }
-    if (next == 'T' && (flags & 1)) m.limits.tires = u16(r.u16_() & kAllTires);
+    if (next == 'T' && (flags & 1)) {
+        m.limits.tires = u16(r.u16_() & kAllTires);
+        next = r.ok() && r.remaining() > 0 ? r.u8_() : 0;
+    }
+    if (next == 'F' && (flags & 1) && r.remaining() > 0) {
+        const u8 f = r.u8_();
+        m.rules.free_roam = f & 1, m.rules.fuel = f & 2, m.rules.collisions = f & 4;
+    }
     if (!r.ok()) return std::nullopt;
     return m;
 }

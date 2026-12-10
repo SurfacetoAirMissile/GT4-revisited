@@ -291,7 +291,9 @@ laps apart, once one has finished, before the first state, after its player left
 | Laps, order, finish | as any race; the times are the owners' | as any race |
 | Tire wear | the host's setting by `lan_wear` (0x354F30's numbers from the program) | the same |
 | Boost | by `lan_boost` (0x354EB8's numbers), the rubber band from the leader; off by default | the same |
-| Fuel | as the race row's (`sample_entry_1`) on the course | the same |
+| Fuel | as the race row's (`sample_entry_1`) on the course; the room's Fuel option off: none | the same |
+| Free roam | the room's option (off by default): no laps, no time limit, no finish, no wrong-way sign, no lap or place counter, and the start is the grid's with no 10 s hold (the countdown's 1.5 s still applies); the cars drive on until they leave | — |
+| Collisions | the room's option (on by default): off, no two cars touch (each pair is a ghost to the other, `NetField::set_collisions`) | — |
 | Penalty | none | none: the host's kind is sent, but the conductor's virtual 26 (0x34CA20) takes it only in a `RaceArcadeSingle` (0x3BFD00); a LAN race keeps its row's, which has none |
 | Handicap | none | none |
 | Pause | opens the race's window; the race goes on | stops everybody |
@@ -331,7 +333,7 @@ machines compare.
 ### Tests
 
 `tests/net_machines.h` (machines in one process, states with delay, jitter and loss):
-`net_state_round_trip`, `net_race_remote_car_error`, `net_race_contact`, `net_race_posed_car`,
+`net_state_round_trip`, `net_race_remote_car_error`, `net_race_contact`, `net_race_collisions_off`, `net_race_posed_car`,
 `net_race_stalled_machine`, `net_race_six_cars`, `net_race_car_put`, `net_race_hostile_states`,
 `net_lan_rules`, `net_service_section` (the section's layout, the log), `net_race_pit_stop_service` (a pit stop, above); over loopback sockets
 (`tests/test_net_session.cpp`): `net_session_race` (direct, with datagrams lost, through a relay
@@ -417,7 +419,9 @@ the menu's small car icons; it shows the car's default paint, including for a ga
   everyone is back in the lobby, nobody ready (`Lobby::end_race`, `enter_sync`: the round the records belong to).
 - **The host's settings** in its record: the course (every course of the disc's lists that has a course file, Quick race's
   Arcade list, whatever the saved game has open), the laps, the round trip above which two cars do not touch, tire wear, the
-  boost for the cars behind (`net::RaceRules`), and which cars may race (`net::LobbyLimits`: a power limit, the car's as it
+  boost for the cars behind, the room's free roam, fuel and collisions options (`net::RaceRules`; the rules' bytes follow the
+  car: u8 'T' and the tire rule, then u8 'F' and a flags byte, 1 free roam, 2 fuel, 4 collisions; a record without them reads
+  as no free roam, fuel and collisions on), and which cars may race (`net::LobbyLimits`: a power limit, the car's as it
   races; garage cars or cars as sold; every car or each player's favorites; the tire kinds allowed, both axles' kinds as
   the car races on a paved course, a mask of the kinds 0 .. 12 named by the race's words `Tire_00` .. `Tire_12`). The tire
   rule follows the rest of the host's record (`u8 'T'`, u16 the mask), only when it is not every kind: a reader that knows

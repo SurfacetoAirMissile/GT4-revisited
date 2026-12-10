@@ -37,6 +37,10 @@ struct RaceRules {
     int penalty = 0;        // penalty_type: 0 none, 1 a speed limit, 2 the pit lane
     int heavy = 0;          // LAN_heavy: the network's load
     int ghost_ping_ms = 150; // a pair whose round trip is above this does not collide (0: always collide)
+    // A free roam (docs/freeroam/README.md, Stage 1): no laps, no start hold and no finish; the cars drive on until they leave.
+    bool free_roam = false;
+    bool fuel = true;        // the cars use fuel as the race counts it; off: none
+    bool collisions = true;  // off: no two cars touch (every pair is a ghost to the other)
 };
 
 struct OnlineRace {

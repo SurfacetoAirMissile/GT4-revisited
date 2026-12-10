@@ -111,11 +111,11 @@ TEST(net_lobby_records_tire_rule) {
             const Bytes b = net::encode_member(m, true);
             const std::optional<net::Member> back = net::decode_member(b);
             CHECK(back && back->limits.tires == m.limits.tires && *back == m);
-            // The same record with all tires allowed: no section, and nothing else differs.
+            // The same record with all tires allowed: no tire section (the room rules after the car stay), and nothing else differs.
             net::Member all = m;
             all.limits.tires = net::kAllTires;
             const Bytes plain = net::encode_member(all, true);
-            CHECK(plain.size() + 3 == b.size() && std::equal(plain.begin(), plain.end(), b.begin()));
+            CHECK(plain.size() + 3 == b.size() && std::equal(plain.begin(), plain.end() - 2, b.begin()) && std::equal(plain.end() - 2, plain.end(), b.end() - 2));
             CHECK(net::decode_member(plain) && net::decode_member(plain)->limits.tires == net::kAllTires);
             // A guest's record has no rules.
             CHECK(net::decode_member(net::encode_member(m, false))->limits.tires == net::kAllTires);
@@ -123,16 +123,47 @@ TEST(net_lobby_records_tire_rule) {
             if (with_car) {
                 gt3r::net::Writer w;
                 net::write_choice(w, *m.choice);
-                gt3r::net::Reader r(ByteSpan(b.data() + (plain.size() - w.data.size()), w.data.size() + 3));
+                gt3r::net::Reader r(ByteSpan(b.data() + (plain.size() - 2 - w.data.size()), w.data.size() + 3));
                 net::CarChoice got;
                 CHECK(net::read_choice(r, got) && got == *m.choice);
             }
         }
     }
-    // Bits past the kinds are dropped.
+    // Bits past the kinds are dropped (the tire rule's high byte, before the room rules' two bytes).
     Bytes b = net::encode_member(m, true);
-    b[b.size() - 1] |= 0xE0;
+    b[b.size() - 3] |= 0xE0;
     CHECK(net::decode_member(b) && net::decode_member(b)->limits.tires == m.limits.tires);
+}
+
+// The host's room rules (free roam, fuel, collisions) travel after the tire rule as u8 'F' and a flags byte. A record
+// without them (an older host) reads them as the defaults: no free roam, fuel and collisions on.
+TEST(net_lobby_room_rules) {
+    net::Member m;
+    m.account = "Host", m.choice = some_choice();
+    m.rules.free_roam = true, m.rules.fuel = false, m.rules.collisions = false;
+    for (const bool tires : {false, true}) {
+        m.limits.tires = tires ? u16(1u << 4) : net::kAllTires;
+        const Bytes b = net::encode_member(m, true);
+        const std::optional<net::Member> back = net::decode_member(b);
+        CHECK(back && *back == m && back->rules.free_roam && !back->rules.fuel && !back->rules.collisions);
+        CHECK(back && back->limits.tires == m.limits.tires);
+        // A guest's record carries none: the defaults.
+        const std::optional<net::Member> guest = net::decode_member(net::encode_member(m, false));
+        CHECK(guest && !guest->rules.free_roam && guest->rules.fuel && guest->rules.collisions);
+        // Without the section (the record cut before its last two bytes): the defaults.
+        const Bytes older(b.begin(), b.end() - 2);
+        const std::optional<net::Member> old = net::decode_member(older);
+        CHECK(old && !old->rules.free_roam && old->rules.fuel && old->rules.collisions && old->limits.tires == m.limits.tires);
+    }
+    // Each rule alone.
+    m.limits.tires = net::kAllTires;
+    for (int bit = 0; bit < 3; ++bit) {
+        net::Member one;
+        one.account = "Host", one.choice = some_choice();
+        one.rules.free_roam = bit == 0, one.rules.fuel = bit != 1, one.rules.collisions = bit != 2;
+        const std::optional<net::Member> back = net::decode_member(net::encode_member(one, true));
+        CHECK(back && back->rules.free_roam == one.rules.free_roam && back->rules.fuel == one.rules.fuel && back->rules.collisions == one.rules.collisions);
+    }
 }
 
 TEST(net_lobby_conditions) {

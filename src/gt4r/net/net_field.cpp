@@ -165,6 +165,11 @@ void NetField::set_gone(size_t car) {
     update_ghosts(0);
 }
 
+void NetField::set_collisions(bool on) {
+    collisions_ = on;
+    update_ghosts(0);
+}
+
 void NetField::set_finished(size_t car) {
     if (car < cars_.size()) cars_[car].finished = true;
 }
@@ -174,8 +179,8 @@ void NetField::update_ghosts(s64 clock) {
         Car& c = cars_[i];
         if (i == ours_) continue;
         const bool no_state = !c.remote.has();
-        c.why = c.gone ? "left the race" : c.finished || cars_[ours_].finished ? "finished" : no_state ? "no state yet" : c.late ? "round trip above the lobby's limit" :
-                clock < kStartGhost ? "the start" : c.lapped ? "a lap apart" : "";
+        c.why = c.gone ? "left the race" : c.finished || cars_[ours_].finished ? "finished" : no_state ? "no state yet" : !collisions_ ? "collisions are off in this room" :
+                c.late ? "round trip above the lobby's limit" : clock < kStartGhost ? "the start" : c.lapped ? "a lap apart" : "";
         c.ghost = c.why[0] != 0;
         race_->set_ghost(i, c.ghost);
     }

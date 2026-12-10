@@ -136,6 +136,27 @@ TEST(race_flow_crossing_time) {
     CHECK(started && rolling.steps_since_start() >= 0);
 }
 
+TEST(race_flow_free_roam) {
+    // A free roam runs with no start hold, no laps, no time limit and no finish, whatever the set-up says: the cars go on past
+    // the race's laps (each crossing counted) and no car finishes or places as the race's end.
+    Field f({40.0f, 25.0f}, 300);
+    race::FlowSetup s;
+    s.start = race::StartType::Ten, s.start_seconds = 0, s.laps = 3, s.limit_ms = 60000, s.lap_length = kLap, s.free_roam = true;
+    race::RaceFlow flow(s, f.cars);
+    CHECK(!flow.holding() && flow.hold_left() == 0 && flow.setup().start == race::StartType::None);
+    CHECK(flow.setup().laps == 0 && flow.setup().limit_ms == 0 && flow.setup().no_lap);
+    for (int i = 0; i < 1000; ++i) f.step(), flow.step(f.cars);
+    CHECK(!flow.player_finished() && !flow.everyone_finished() && flow.steps_since_player_finish() < 0);
+    CHECK(flow.car(0).laps_done >= 3 && flow.car(1).laps_done >= 3 && !flow.car(0).finished && !flow.car(1).finished);
+    CHECK(flow.lap_shown(0) >= 3);
+    // The same set-up without the free roam keeps its laps: the flow ends the race at the leader's third lap.
+    s.free_roam = false, s.start = race::StartType::None;
+    Field g({40.0f, 25.0f}, 300);
+    race::RaceFlow ended(s, g.cars);
+    for (int i = 0; i < 1000 && !ended.everyone_finished(); ++i) g.step(), ended.step(g.cars);
+    CHECK(ended.player_finished() && ended.setup().laps == 3);
+}
+
 TEST(race_flow_mission_line_moments) {
     // A mission with other cars keeps no lap times, but each lap's crossing of the line is still timed (its gaps' moments).
     Field f({4.0f, 5.0f}, 2);

@@ -60,6 +60,8 @@ public:
     void set_link(size_t car, double rtt_ms, int limit_ms);
     void set_gone(size_t car);      // its player left: not in the race any more
     void set_finished(size_t car);  // it has finished: no contact any more
+    // The room's collisions option (net::RaceRules::collisions): off, every other car is a ghost here.
+    void set_collisions(bool on);
     // What a car is here: a ghost drives through and is drawn through.
     bool ghost(size_t car) const { return cars_[car].ghost; }
     const char* ghost_reason(size_t car) const { return cars_[car].why; }
@@ -107,6 +109,7 @@ private:
         s64 due = 0;
     };
     std::vector<Waiting> waiting_;
+    bool collisions_ = true;
     bool placed_ = false;       // our car's place and velocity after its last state
     Vec3 place_{}, velocity_{};
     int respawn_ = 0;           // states left that say our car was put somewhere (out of its pit box)

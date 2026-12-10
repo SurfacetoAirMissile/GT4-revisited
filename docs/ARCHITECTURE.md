@@ -112,6 +112,5 @@ Gran Turismo 4's.
 
 ## Changing the shared engine
 
-A change the engine needs for both games is made in GT3 Revisited, in terms that apply to any
-game on the engine, and arrives here by moving the submodule. Nothing in `engine/gt3r` is
-edited in place.
+A change the engine needs is made in `engine/gt3r`, in this repository's fork of the engine, in
+terms that apply to any game on the engine. The submodule's commit is moved by the user.

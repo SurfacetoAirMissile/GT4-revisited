@@ -572,7 +572,7 @@ void RaceWorld::build_simulation() {
                 // original's Practice state); an endurance race of a time limit has no laps and counts it.
                 entries[i].fuel = setup_.event_row.size() > 0x43 && (setup_.event_row[0x43] != 0 || race::row_time_limit_ms(setup_.event_row) > 0) &&
                                   setup_.conductor == race::Conductor::Other &&
-                                  !setup_.pace.solo && race::course_start(*app_.db(), setup_.course).fuel;
+                                  !setup_.pace.solo && race::course_start(*app_.db(), setup_.course).fuel && setup_.lan_fuel;
             }
             counts_fuel_ = !entries.empty() && entries[0].fuel;
             plan_starts(program, entries);

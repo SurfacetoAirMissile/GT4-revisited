@@ -73,6 +73,9 @@ public:
         limits_.tires = u16(number("allowed_tires", net::kAllTires) & net::kAllTires);
         rules_.tire_wear = number("tire_wear", 0) != 0;
         rules_.boost = std::clamp(number("boost", 0), 0, 2);
+        rules_.free_roam = number("free_roam", 0) != 0;
+        rules_.fuel = number("fuel", 1) != 0;
+        rules_.collisions = number("collisions", 1) != 0;
         choice_.label = cfg.get("online", "car").value_or(cars_ && !cars_->cars().empty() ? cars_->cars().front().label : std::string());
         choice_.paint = u8(std::clamp(number("paint", 0), 0, 127));
         choice_.automatic = cfg.get("online", "gearbox").value_or("at") != "mt";
@@ -129,7 +132,7 @@ private:
         enum : int { Courses = kFirstSidePage, CarRules, Tires };
     };
     // Our rows of the lobby page.
-    enum Row { kWear, kBoost, kCarRules, kAllowedTires, kCar, kColor, kTires, kGearbox, kAsm, kTcs };
+    enum Row { kWear, kBoost, kCarRules, kAllowedTires, kCar, kColor, kTires, kGearbox, kAsm, kTcs, kFreeRoam, kFuel, kCollisions };
     // The car rules' page.
     enum RulesRow { kRPower, kRGarage, kRAnyCar, kRBack, kRRows };
     // The allowed tires' page: a row per kind, then these.
@@ -289,7 +292,9 @@ private:
         return u16(net::lobby().host() ? ghost_ms_ : net::lobby().host_member().rules.ghost_ping_ms);
     }
 
-    Layout lobby_layout() const override { return {{}, {kWear, kBoost, kCarRules, kAllowedTires}, {kCar, kColor, kTires, kGearbox, kAsm, kTcs}}; }
+    Layout lobby_layout() const override {
+        return {{}, {kFreeRoam, kWear, kFuel, kCollisions, kBoost, kCarRules, kAllowedTires}, {kCar, kColor, kTires, kGearbox, kAsm, kTcs}};
+    }
 
     gt3r::LobbyRow lobby_row(int id) override {
         net::Lobby& l = net::lobby();
@@ -299,6 +304,15 @@ private:
         gt3r::LobbyRow r;
         switch (id) {
         case kWear: r = gt3r::lobby_row_of(kWear, "Tire wear", rules.tire_wear ? "On" : "Off", host, host); break;
+        case kFreeRoam:
+            r = gt3r::lobby_row_of(kFreeRoam, "Free roam", rules.free_roam ? "On" : "Off", host, host,
+                                   rules.free_roam ? "No laps, no start hold and no finish: drive on until you leave" : "");
+            break;
+        case kFuel: r = gt3r::lobby_row_of(kFuel, "Fuel", rules.fuel ? "On" : "Off", host, host, rules.fuel ? "" : "The cars use no fuel"); break;
+        case kCollisions:
+            r = gt3r::lobby_row_of(kCollisions, "Collisions", rules.collisions ? "On" : "Off", host, host,
+                                   rules.collisions ? "" : "The cars drive through each other");
+            break;
         case kBoost:
             r = gt3r::lobby_row_of(kBoost, "Boost", kBoostNames[std::clamp(rules.boost, 0, 2)], host, host);
             break;
@@ -364,6 +378,21 @@ private:
         case kWear:
             if (!host || (!h && !cross)) return;
             rules_.tire_wear = !rules_.tire_wear;
+            settings_changed();
+            break;
+        case kFreeRoam:
+            if (!host || (!h && !cross)) return;
+            rules_.free_roam = !rules_.free_roam;
+            settings_changed();
+            break;
+        case kFuel:
+            if (!host || (!h && !cross)) return;
+            rules_.fuel = !rules_.fuel;
+            settings_changed();
+            break;
+        case kCollisions:
+            if (!host || (!h && !cross)) return;
+            rules_.collisions = !rules_.collisions;
             settings_changed();
             break;
         case kBoost:
@@ -696,6 +725,9 @@ private:
         cfg.set("online", "allowed_tires", std::to_string(limits_.tires));
         cfg.set("online", "tire_wear", rules_.tire_wear ? "1" : "0");
         cfg.set("online", "boost", std::to_string(rules_.boost));
+        cfg.set("online", "free_roam", rules_.free_roam ? "1" : "0");
+        cfg.set("online", "fuel", rules_.fuel ? "1" : "0");
+        cfg.set("online", "collisions", rules_.collisions ? "1" : "0");
         if (!choice_.garage) cfg.set("online", "car", choice_.label), cfg.set("online", "paint", std::to_string(choice_.paint));
         if (!choice_.garage) cfg.set("online", "tire", std::to_string(choice_.tire));
         cfg.set("online", "gearbox", choice_.automatic ? "at" : "mt");

@@ -830,7 +830,7 @@ public:
         ws.conductor = setup.conductor, ws.section = setup.rules.section;
         ws.own_hold = setup.skip == 0 && race::start_hold_steps(setup.start, setup.start_seconds) > 0;
         ws.pace = setup.pace;
-        if (setup.online) ws.lan_wear = setup.online->rules.tire_wear ? 1 : 0, ws.lan_boost = setup.online->rules.boost;
+        if (setup.online) ws.lan_wear = setup.online->rules.tire_wear ? 1 : 0, ws.lan_boost = setup.online->rules.boost, ws.lan_fuel = setup.online->rules.fuel;
         ws.bspec_book = setup.bspec_book, ws.bspec_course_marks = setup.bspec_course_marks, ws.bspec_course_known = setup.bspec_course_known;
         ws.bspec_info = setup.bspec_info;
         ws.event_row = setup.event_row;
@@ -998,6 +998,7 @@ public:
         fs.start = setup_.skip > 0 ? race::StartType::None : setup_.start;
         fs.start_seconds = setup_.start_seconds;
         fs.laps = setup_.laps;
+        fs.free_roam = setup_.online && setup_.online->rules.free_roam;
         fs.limit_ms = setup_.online || setup_.conductor != race::Conductor::Other ? 0 : race::row_time_limit_ms(setup_.event_row);
         if (setup_.limit_seconds > 0) fs.limit_ms = s64(setup_.limit_seconds) * 1000;
         fs.player = 0;
@@ -3164,7 +3165,7 @@ public:
         const race::CarState& c = world_->cars()[0];
         const float half = world_->lap_length() * 0.5f, was = wrong_prev_, now = c.course_v;
         wrong_prev_ = now;
-        if (was < 0 || flow_.holding()) return;
+        if (was < 0 || flow_.holding() || flow_.setup().free_roam) return;
         const bool back = was <= now ? now - was > half : was - now < half;
         const float v = std::sqrt(c.velocity.x * c.velocity.x + c.velocity.y * c.velocity.y + c.velocity.z * c.velocity.z);
         if (!back || v < 0.8333333f) wrong_way_ = false;
@@ -4113,8 +4114,11 @@ public:
             setup_.course_start = !setup_.online;
             if (setup_.online) {
                 // The LAN race: a standing start from the grid with the 10 s hold whatever the course's start code (RACE row
-                // sample_entry_1, its start type +0x40 = 2: docs/specs/net.md "Race"), that row its event.
-                setup_.start = race::StartType::Ten, setup_.start_given = true;
+                // sample_entry_1, its start type +0x40 = 2: docs/specs/net.md "Race"), that row its event. A free roam starts
+                // at once and has no laps (docs/freeroam/README.md).
+                const bool free_roam = setup_.online->rules.free_roam;
+                setup_.start = free_roam ? race::StartType::None : race::StartType::Ten, setup_.start_given = true;
+                if (free_roam) setup_.laps = 0;
                 if (db::SpecDb* sdb = app.db()) {
                     gt3r::Vfs* vfs = app.vfs();
                     try {
@@ -4893,6 +4897,8 @@ public:
                 const menu::GameSettings::Display& d = settings_.display;
                 hud_state_.show_map = d.map, hud_state_.show_time = d.time, hud_state_.show_lap = d.lap;
                 hud_state_.show_position = d.position, hud_state_.show_meter = d.meter, hud_state_.show_car_name = d.car_name;
+                // A free roam has no lap and no place to count (docs/freeroam/README.md, Stage 1, step 4); the other parts stay as the options set them.
+                if (setup_.online && setup_.online->rules.free_roam) hud_state_.show_lap = false, hud_state_.show_position = false;
                 hud_state_.replay_display = race_->viewing() && race_->view().style() == race::ReplayStyle::Display;
                 hud_state_.replay_paused = replay_paused_;
                 hud_state_.touch_controls = app.touch_control_bounds(); // (the meters clear of them)

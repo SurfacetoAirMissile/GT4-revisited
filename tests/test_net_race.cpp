@@ -118,6 +118,33 @@ TEST(net_race_contact) {
     }
 }
 
+// The room's collisions option off: the cars run through each other, no contact is made and no hit is sent; with it on the same
+// run makes contact.
+TEST(net_race_collisions_off) {
+    Disc* disc = gt4_disc();
+    if (!disc) SKIP("needs the Gran Turismo 4 disc (GT4R_DISC)");
+    World w(*disc, "tsukuba");
+    const std::vector<std::string> labels{"nsx_r_02", "r34_gtr_v2_nur_02"};
+    for (const bool collisions : {true, false}) {
+        Race r(w, labels, Link{50, 5, 0.02});
+        for (auto& m : r.machines) m->field->set_collisions(collisions);
+        r.machines[0]->drive = weaving(0.35f, 0.0f); // ahead, slow
+        r.machines[1]->drive = chasing();            // from behind
+        for (int k = 0; k < 20 * 60; ++k) r.step_all();
+        const auto &f0 = *r.machines[0]->field, &f1 = *r.machines[1]->field;
+        const s64 steps = r.machines[0]->contact_steps + r.machines[1]->contact_steps;
+        std::printf("  collisions %s: steps in contact %lld; hits sent %u / %u, applied %u / %u\n", collisions ? "on" : "off", (long long)steps, f0.hits_sent(),
+                    f1.hits_sent(), f0.hits_applied(), f1.hits_applied());
+        if (collisions) {
+            CHECK(steps > 0 && f0.hits_sent() + f1.hits_sent() > 0);
+            continue;
+        }
+        CHECK(steps == 0 && f0.hits_sent() == 0 && f1.hits_sent() == 0 && f0.hits_applied() == 0 && f1.hits_applied() == 0);
+        CHECK(f0.ghost(1) && f1.ghost(1));
+        CHECK(std::string(f0.ghost_reason(1)) == "collisions are off in this room" && std::string(f1.ghost_reason(1)) == "collisions are off in this room");
+    }
+}
+
 // What a posed car does to ours and not to itself, and what a ghost does not.
 TEST(net_race_posed_car) {
     Disc* disc = gt4_disc();

@@ -45,6 +45,7 @@ void NetRace::attach(sim::Session& race) {
     const u32 tick = field_ ? field_->tick() : 0;
     field_ = std::make_unique<NetField>(race, std::move(info), 0);
     field_->set_tick(tick);
+    field_->set_collisions(race_.rules.collisions);
     if (tire_change_) field_->set_tire_change(tire_change_);
     for (size_t w = 0; w < standing_.size(); ++w)
         if (standing_[w].retired && !standing_[w].ours) field_->set_gone(w);

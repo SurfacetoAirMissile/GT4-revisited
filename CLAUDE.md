@@ -1,17 +1,19 @@
 # GT4 Revisited: notes for Claude
 
 - **What this is**: Gran Turismo 4 reimplemented on GT3 Revisited's engine (`engine/gt3r`, a
-  submodule; never edit it in place). Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` first.
+  submodule of this fork). Engine changes are made here, in `engine/gt3r`, written in terms
+  that apply to any game on the engine; the submodule's commit is moved by the user. Read
+  `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` first.
 - **Rules** (`docs/REVERSE_ENGINEERING.md`): never commit original code in any form
   (disassembly, decompiler output, transcriptions), game files or extracted assets. Record
   facts in `docs/`, implement from them. Values come from the disc's data, never hard-coded
   copies of it.
 - **Discs** (the user's own, never committed; `*.iso` is ignored): Gran Turismo 4 US at
-  `../GT3-revisited/SCUS-97328 (1.01).iso` (the GT3 Revisited checkout next to this one, with
-  the GT3 and GT Concept discs); Prologue (Japan) in this folder.
-- **Build**: `cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build -j 12`.
-- **Test**: `GT4R_DISC="<gt4 iso>;<prologue iso>" build/gt4r_tests` (without the variable only
-  the no-disc tests run). Every change: both.
+  `F:\Games\GT4R\Gran Turismo 4 (NTSC).iso`. There is no Prologue disc.
+- **Build**: `cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build -j 12`
+  (on Windows, the Visual Studio generator: `cmake --build build --config RelWithDebInfo`).
+- **Test**: `GT4R_DISC="<gt4 iso>" build/gt4r_tests` (without the variable only the no-disc
+  tests run). Every change: the GT4 disc. A test name argument filters the run by substring.
 - **Run the app for a check** without touching the user's settings or making sound:
   `GT4R_DATA_DIR=<scratch dir> SDL_AUDIODRIVER=dummy build/gt4r <iso> --browse <path> --keys "down,cross,wait30" --shot-frame 90 --shot out.png`,
   then look at the picture. Never drive the app with OS-level keystrokes.
