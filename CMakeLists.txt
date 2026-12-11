@@ -188,9 +188,11 @@ if(GT4R_BUILD_TESTS AND NOT IOS)
   list(FILTER GT4DIFF_CHECKS EXCLUDE REGEX "/main\\.cpp$")
   add_executable(gt4r_tests ${GT4R_TEST_SOURCES} ${GT4DIFF_CHECKS} ${GT3R_EE_SOURCES})
   target_sources(gt4r_tests PRIVATE src/gt4r/app/live_publishers.cpp src/gt4r/app/sale_car_publisher.cpp
-      src/gt4r/app/save_snapshot.cpp src/gt4r/app/snapshot_upload.cpp)
+      src/gt4r/app/event_pool_overlay.cpp src/gt4r/app/save_snapshot.cpp src/gt4r/app/snapshot_upload.cpp
+      ${GT3R_DIR}/src/app/ui.cpp ${GT3R_DIR}/src/app/ui_font.cpp ${GT3R_DIR}/src/app/button_prompts.cpp)
   target_include_directories(gt4r_tests PRIVATE ${GT3R_DIR}/tools/diffharness ${CMAKE_SOURCE_DIR}/tools/gt4diff)
-  target_link_libraries(gt4r_tests PRIVATE gt4r_engine ${CMAKE_DL_LIBS})
+  target_include_directories(gt4r_tests SYSTEM PRIVATE ${GT3R_DIR}/third_party/stb)
+  target_link_libraries(gt4r_tests PRIVATE gt4r_engine gt3r_ui_fonts ${CMAKE_DL_LIBS})
   add_test(NAME unit COMMAND gt4r_tests)
 endif()
 

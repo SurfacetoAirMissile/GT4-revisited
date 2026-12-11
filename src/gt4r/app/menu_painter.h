@@ -30,6 +30,6 @@ void send_menu_keys(menu::Runtime& menus, const MenuInput& m);
 // Its directions alone; `on` false: they are taken by something else.
 void send_menu_directions(menu::Runtime& menus, const MenuInput& m, bool on);
 // The pad as the menus' scripts read it (Runtime::set_pad).
-menu::Runtime::Pad menu_runtime_pad(const gt3r::PadState& p);
+menu::Runtime::Pad menu_runtime_pad(const gt3r::PadState& p, u32 ignored_buttons = 0);
 
 } // namespace gt4r

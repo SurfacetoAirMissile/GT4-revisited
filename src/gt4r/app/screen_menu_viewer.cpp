@@ -14,6 +14,7 @@
 #include "gt4r/app/menu_movies.h"
 #include "gt4r/app/screen_saves.h"
 #include "gt4r/app/sale_car_publisher.h"
+#include "gt4r/app/event_pool_overlay.h"
 #include "gt4r/app/save_snapshot.h"
 #include "gt4r/menu/app_button.h"
 #include "gt4r/menu/game_internal.h"
@@ -136,6 +137,11 @@ public:
     bool follows_aspect() const override { return runtime_ || player_; }
     bool holds_dynamic_resolution() const override { return true; }
     void on_event(App&, const SDL_Event& e) override {
+        if (runtime_ && EventPoolOverlay::supports(*runtime_) && !typing_on_ && e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
+            if (e.key.key == SDLK_F2) return event_pool_overlay_.toggle();
+            if (event_pool_overlay_.expanded() && (e.key.key == SDLK_PAGEUP || e.key.key == SDLK_PAGEDOWN))
+                return event_pool_overlay_.scroll(e.key.key == SDLK_PAGEUP ? -kPoolScrollRows : kPoolScrollRows);
+        }
         if (!typing_on_) return;
         if (e.type == SDL_EVENT_TEXT_INPUT && e.text.text) typing_.type(e.text.text);
         if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) {
@@ -275,6 +281,7 @@ public:
 
 private:
     static constexpr int kRows = 25;
+    static constexpr int kPoolScrollRows = 5;
     struct Entry {
         std::string name, language;
     };
@@ -480,6 +487,7 @@ private:
         release_pictures();
         gate_on_ = false;
         menu::text_measure().measure = nullptr;
+        event_pool_overlay_.reset();
         save_snapshot_builder_.reset();
         movies_.reset(), cars_.reset(), models_.reset(), slides_.reset(), loading_.reset(), advertise_.reset(), live_drawer_.reset(), online_.reset(), runtime_.reset(), race_.reset();
         if (app_)
@@ -518,6 +526,11 @@ private:
             if (!race_) app.course_ahead().want(app.vfs(), app.gpu(), menu::chosen_course(*runtime_));
             // (The loading page takes no keys.)
             const bool keys_on = !loading_ || !loading_->active();
+            const bool pool_page = keys_on && event_pool_overlay_.visible();
+            if (pool_page && m.pressed(PadButton::R3)) event_pool_overlay_.toggle();
+            const bool pool_scroll = pool_page && event_pool_overlay_.expanded();
+            if (pool_scroll && m.pressed(PadButton::L2)) event_pool_overlay_.scroll(-kPoolScrollRows);
+            if (pool_scroll && m.pressed(PadButton::R2)) event_pool_overlay_.scroll(kPoolScrollRows);
             // Select does the same as the button (where the page's scripts do nothing with it).
             if (player_ && keys_on && m.pressed(PadButton::Select) && select_is_ours()) return use_button(app);
             // The Options' tiles as ours (app/options_tiles.h), before the keys reach the page.
@@ -543,7 +556,8 @@ private:
             } else {
                 send_menu_directions(*runtime_, m, keys_on && !key_page);
                 for (const auto& [button, key] : keys)
-                    if (keys_on && !typing_keys && m.pressed(button) && (!key_page || key == menu::Key::Cancel)) runtime_->key(key);
+                    if (keys_on && !typing_keys && m.pressed(button) && (!key_page || key == menu::Key::Cancel) &&
+                        !(pool_scroll && (button == PadButton::L2 || button == PadButton::R2))) runtime_->key(key);
             }
             if (keys_on && typing_on_) typing_.step(*runtime_);
             // The mouse and fingers on the shown page (app/menu_pointer.h), where it was drawn last.
@@ -555,7 +569,9 @@ private:
             // The menus run at the program's 60 pictures a second, whatever the display's rate.
             const int steps = take_sixtieths(step_time_);
             const Uint64 u0 = SDL_GetTicksNS();
-            const menu::Runtime::Pad pad = menu_runtime_pad(app.menu_pad());
+            u32 consumed_pad = pool_page ? menu::Runtime::Pad::kR3 : 0;
+            if (pool_scroll) consumed_pad |= menu::Runtime::Pad::kL2 | menu::Runtime::Pad::kR2;
+            const menu::Runtime::Pad pad = menu_runtime_pad(app.menu_pad(), consumed_pad);
             for (int i = 0; i < steps; ++i) {
                 runtime_->set_pad(pad), runtime_->update();
                 // A cross transition covering the page and waiting covered: the pointer stays where it was, and goes to the
@@ -565,6 +581,7 @@ private:
                 const int phase = menu::transition_phase(transition);
                 if (!(menu::transition_defers_focus(transition) && (phase == 0 || phase == 1))) cursor_.step(*runtime_);
             }
+            event_pool_overlay_.update(*runtime_, app.mods_generation());
             publish_sale_car_if_due(app, dt);
             upload_save_snapshots_if_due(app, dt);
             if (timing_) uneven_ += steps != 1;
@@ -795,6 +812,10 @@ private:
             }
             if (const float cover = runtime_->fade_cover(); cover > 0) ui.fill(x, 0, 640 * scale, 480 * scale, Color{0, 0, 0, u8(std::clamp(cover, 0.0f, 1.0f) * 255.0f)});
             if (loading_) loading_->draw(x, scale);
+        }
+        if (!runtime_->fade_cover() && !(loading_ && loading_->active())) {
+            const menu::GameState::Unit unit = runtime_->game().power_unit();
+            event_pool_overlay_.draw(ui, x, scale, unit.factor, unit.name);
         }
         // What the scripts did, beside the page (the game itself: only what stopped them).
         const std::deque<std::string>& log = runtime_->log();
@@ -1095,6 +1116,7 @@ private:
     std::vector<std::shared_ptr<LiveWidget>> pages_;
     RowPointer mouse_; // the lists'
     std::unique_ptr<menu::Runtime> runtime_;
+    EventPoolOverlay event_pool_overlay_;
     std::unique_ptr<SaveSnapshotBuilder> save_snapshot_builder_;
     double save_snapshot_elapsed_ = 0;
     u32 mods_seen_ = 0; // App::mods_generation when the menus last looked
@@ -1257,7 +1279,7 @@ private:
 
 std::unique_ptr<MenuPainter> make_menu_painter(App& app) { return std::make_unique<RuntimePainter>(app); }
 
-menu::Runtime::Pad menu_runtime_pad(const gt3r::PadState& p) {
+menu::Runtime::Pad menu_runtime_pad(const gt3r::PadState& p, u32 ignored_buttons) {
     using Pad = menu::Runtime::Pad;
     static const std::pair<PadButton, u32> bits[] = {
         {PadButton::Up, Pad::kUp},         {PadButton::Down, Pad::kDown},         {PadButton::Left, Pad::kLeft},     {PadButton::Right, Pad::kRight},
@@ -1268,7 +1290,7 @@ menu::Runtime::Pad menu_runtime_pad(const gt3r::PadState& p) {
     };
     Pad out;
     for (const auto& [b, bit] : bits)
-        if (p.down(b)) out.buttons |= bit;
+        if (p.down(b) && !(ignored_buttons & bit)) out.buttons |= bit;
     const gt3r::PadAxis axes[4] = {gt3r::PadAxis::RX, gt3r::PadAxis::RY, gt3r::PadAxis::LX, gt3r::PadAxis::LY};
     for (int i = 0; i < 4; ++i) out.sticks[i] = photo::stick(p.axis(axes[i]));
     return out;
