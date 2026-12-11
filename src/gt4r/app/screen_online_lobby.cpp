@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
@@ -53,6 +54,12 @@ template <size_t N> std::string hex_bytes(const std::array<u8, N>& bytes) {
         out.push_back(kHex[value & 15]);
     }
     return out;
+}
+
+std::string grouped_integer(int value) {
+    std::string text = std::to_string(value);
+    for (size_t p = text.size(); p > 3; p -= 3) text.insert(p - 3, 1, ',');
+    return text;
 }
 
 class OnlineLobbyScreen : public Screen, public gt3r::OnlineLobby {
@@ -118,6 +125,9 @@ private:
         net::CarChoice choice;
         std::string course;
         std::optional<net::CarPerformance> performance;
+        std::array<int, 2> tires{-1, -1};
+        bool performance_loaded = false;
+        bool tires_loaded = false;
     };
     struct CarIconCacheEntry {
         CarIcon icon;
@@ -290,6 +300,9 @@ private:
     }
 
     Layout lobby_layout() const override { return {{}, {kWear, kBoost, kCarRules, kAllowedTires}, {kCar, kColor, kTires, kGearbox, kAsm, kTcs}}; }
+    float lobby_left_panel_width() const override { return 350; }
+    int roster_visible_entries() const override { return 3; }
+    int roster_entry_lines() const override { return 3; }
 
     gt3r::LobbyRow lobby_row(int id) override {
         net::Lobby& l = net::lobby();
@@ -459,6 +472,24 @@ private:
             return out;
         }
         out.text = (m.choice->garage ? "Garage: " : "") + (cars_ ? cars_->name(m.choice->label) : m.choice->label);
+        const std::string course = shown_course();
+        const std::optional<net::CarPerformance> performance = car_performance(*m.choice, course);
+        const std::array<int, 2> tires = car_tires(*m.choice, course);
+        const std::string power = performance && performance->power_ps > 0
+                                      ? std::to_string(int(std::lround(performance->power_ps * power_factor_)))
+                                      : "--";
+        const std::string weight = performance && performance->weight_kg > 0 ? grouped_integer(performance->weight_kg) + " kg" : "-- kg";
+        const float displayed_power = performance ? performance->power_ps * power_factor_ : 0;
+        char ratio[32];
+        if (performance && performance->weight_kg > 0 && displayed_power > 0)
+            std::snprintf(ratio, sizeof ratio, "%.2f", float(performance->weight_kg) / displayed_power);
+        else
+            std::snprintf(ratio, sizeof ratio, "--");
+        const std::string front = tires[0] >= 0 ? tire_name(tires[0]) : "--";
+        const std::string rear = tires[1] >= 0 ? tire_name(tires[1]) : "--";
+        const std::string tire_text = front == rear ? front : front + "/" + rear;
+        out.details[0] = power_name_ + " " + power + "   Weight " + weight;
+        out.details[1] = "kg/HP " + std::string(ratio) + "   Tires " + tire_text;
         if (const std::vector<CarCatalog::Paint>* paints = paints_of(m.choice->label); paints && m.choice->paint < paints->size()) {
             const std::array<u8, 3>& c = (*paints)[m.choice->paint].rgb;
             out.rgb = u32(c[0]) | u32(c[1]) << 8 | u32(c[2]) << 16;
@@ -710,17 +741,32 @@ private:
         return (choice_.garage ? "Garage: " : "") + (cars_ ? cars_->name(choice_.label) : choice_.label);
     }
     std::optional<net::CarPerformance> car_preview_performance() {
-        const std::string course = shown_course();
-        for (const CarPowerCache& cached : car_power_cache_)
-            if (cached.choice.label == choice_.label && cached.choice.garage == choice_.garage && cached.course == course &&
-                (!choice_.garage || (cached.choice.equipment.bytes == choice_.equipment.bytes && cached.choice.condition == choice_.condition)))
-                return cached.performance;
-
-        std::optional<net::CarPerformance> performance;
-        if (net::Lobby& l = net::lobby(); l.performance_of) performance = l.performance_of(choice_, course);
+        return car_performance(choice_, shown_course());
+    }
+    CarPowerCache& car_cache(const net::CarChoice& choice, const std::string& course) {
+        for (CarPowerCache& cached : car_power_cache_)
+            if (cached.choice == choice && cached.course == course) return cached;
         if (car_power_cache_.size() == 32) car_power_cache_.erase(car_power_cache_.begin());
-        car_power_cache_.push_back({choice_, course, performance});
-        return performance;
+        car_power_cache_.push_back({});
+        CarPowerCache& cached = car_power_cache_.back();
+        cached.choice = choice, cached.course = course;
+        return cached;
+    }
+    std::optional<net::CarPerformance> car_performance(const net::CarChoice& choice, const std::string& course) {
+        CarPowerCache& cached = car_cache(choice, course);
+        if (!cached.performance_loaded) {
+            if (net::Lobby& l = net::lobby(); l.performance_of) cached.performance = l.performance_of(choice, course);
+            cached.performance_loaded = true;
+        }
+        return cached.performance;
+    }
+    std::array<int, 2> car_tires(const net::CarChoice& choice, const std::string& course) {
+        CarPowerCache& cached = car_cache(choice, course);
+        if (!cached.tires_loaded) {
+            if (net::Lobby& l = net::lobby(); l.tires_of) cached.tires = l.tires_of(choice);
+            cached.tires_loaded = true;
+        }
+        return cached.tires;
     }
     void draw_car_strip(Ui& ui) {
         const net::Lobby& l = net::lobby();
@@ -738,12 +784,15 @@ private:
             return garage_[size_t(index - 1)].choice.label;
         };
 
-        gt3r::OnlineLobby::lobby_panel(ui, {28, 193, 284, 81}, kRed);
+        const float panel_width = lobby_left_panel_width() - 22;
+        const float panel_right = 28 + panel_width;
+        const float center_x = 28 + panel_width / 2;
+        gt3r::OnlineLobby::lobby_panel(ui, {28, 193, panel_width, 81}, kRed);
         ui.text(35, 198, "AVAILABLE CARS", colors::kText);
-        ui.text_right(305, 198, std::to_string(selected + 1) + " / " + std::to_string(count), colors::kDim);
+        ui.text_right(panel_right - 7, 198, std::to_string(selected + 1) + " / " + std::to_string(count), colors::kDim);
 
         constexpr int kMaxVisible = 5;
-        constexpr float kStep = 58, kCenterX = 170, kBottom = 240;
+        constexpr float kStep = 58, kBottom = 240;
         const int visible = std::min(count, kMaxVisible);
         const int selected_slot = visible / 2;
         const int first_offset = -selected_slot;
@@ -751,17 +800,17 @@ private:
             const int offset = first_offset + slot;
             const int index = (selected + offset + count) % count;
             const bool hot = index == selected;
-            const float center_x = kCenterX + float(slot - selected_slot) * kStep;
+            const float icon_center_x = center_x + float(slot - selected_slot) * kStep;
             const float height = hot ? 32.0f : 23.0f;
             if (hot) {
-                ui.fill_round(center_x - 34, 205, 68, 38, 3, kRed.fill);
-                ui.frame_round(center_x - 34, 205, 68, 38, 3, 1, kRed.edge);
+                ui.fill_round(icon_center_x - 34, 205, 68, 38, 3, kRed.fill);
+                ui.frame_round(icon_center_x - 34, 205, 68, 38, 3, 1, kRed.edge);
             }
             const std::string& label = label_at(index);
             CarIcon& icon = car_strip_icon(label);
             const float width = icon.width(app_, label, height);
             if (width > 0)
-                icon.draw(app_, label, center_x - width / 2, kBottom - height, height);
+                icon.draw(app_, label, icon_center_x - width / 2, kBottom - height, height);
         }
 
         const std::string name = cars_ ? cars_->name(choice_.label) : choice_.label;
@@ -769,8 +818,9 @@ private:
         const std::string power = performance && performance->power_ps > 0
                                       ? std::to_string(int(performance->power_ps * power_factor_ + 0.5f)) + " " + power_name_
                                       : "-- " + power_name_;
-        ui.text_center_in(kCenterX - 56, 112, 244, Ui::clip(name, 108), colors::kText);
-        ui.text_center_in(kCenterX - 56, 112, 255, power, colors::kAccent);
+        const float name_width = panel_width - 64;
+        ui.text_center_in(center_x - name_width / 2, name_width, 244, Ui::clip(name, name_width - 4), colors::kText);
+        ui.text_center_in(center_x - name_width / 2, name_width, 255, power, colors::kAccent);
     }
     CarIcon& car_strip_icon(const std::string& label) {
         ++car_icon_clock_;
