@@ -10,6 +10,11 @@ This document details the authoring and import pipeline for custom free-roam env
 No third-party game files or extracted assets are stored in the repository or distributed with
 recipes. Every external build reads directly from the user's local installation.
 
+The current authoring project is the standalone 3D Universal project at
+`F:\Games\GT4R-CustomMapAuthor`. Its authoring scripts live under
+`Assets/GT4RMapAuthoring/`. The selected Editor is Unity `6000.6.10f1`; see
+[CONTRACTS.md](CONTRACTS.md) for the shared surface, coordinate, heading, and recipe contracts.
+
 ---
 
 ## Architecture Overview
@@ -51,8 +56,8 @@ Both paths produce the same self-contained directory loaded by GT4R at runtime:
 - `collision.glb`
   - Single drivable triangle mesh in Y-up meters, right-handed coordinates matching GT4's road
     frame.
-  - Material names on submeshes/primitives identify the GT4 surface type (asphalt, dirt,
-    gravel, grass, snow, cobble, wet variants).
+  - Material names on submeshes/primitives identify the numeric surface selection in `map.json`;
+    wet state is stored separately. See [CONTRACTS.md](CONTRACTS.md) for verified behavior.
   - Kept within `Runway`'s current `u16` index budget (≤ 65,535 vertices and ≤ 65,535 triangles).
   - `map.json`'s `collision_hash` is the lowercase SHA-256 of this file.
 - `visual.glb`
@@ -68,7 +73,8 @@ different installed map.
 
 ## 2. Unity Editor Toolkit
 
-A lightweight Unity project (or UPM package) provides the visual authoring tools.
+The standalone Unity project at `F:\Games\GT4R-CustomMapAuthor` provides the visual authoring
+tools. Its components and editor tools live under `Assets/GT4RMapAuthoring/`.
 
 ### Scene Components
 
@@ -79,16 +85,17 @@ A lightweight Unity project (or UPM package) provides the visual authoring tools
 | `GT4SurfaceTag` | Assigns a GT4 surface ID (`0..23`) + wet flag to a mesh or collider | `collision.glb` material + `map.json` |
 | `GT4SurfaceZone` | 2D/3D volume that overrides triangle surface IDs inside its bounds | Applied during collision bake |
 | `GT4ResetPlane` | Horizontal plane marking water / out-of-bounds respawn height | `map.json` → `reset_y` |
-| `GT4ExclusionBox` | 3D volume marking imported actors/foliage to skip | `recipe.json` → `exclusions` |
-| `GT4SourceActorTag` | Auto-attached to imported external objects (`asset_path`, `actor_name`, `source_pos`, `skipped` flag) | `recipe.json` → `skips` |
+| `GT4ExclusionBox` | 3D volume marking imported actors/foliage to skip | `recipe.json` → `exclusion_boxes` |
+| `GT4SourceActorTag` | Auto-attached to imported external objects (`asset_path`, `actor_name`, `source_pos`, `skipped` flag) | `recipe.json` → `skip_instances` / `skip_assets` |
 
 ### Editor Windows & Overlays
 
 1. **GT4 Map Inspector**:
    - Live collision triangle and vertex counter with warning/error if over the 65,535 `u16`
      limit.
-   - Surface visualization mode: renders the collision mesh flat-shaded by GT4 surface type
-     (asphalt gray, dirt brown, grass green, wet blue, steep/wall red).
+   - Surface visualization mode: renders the collision mesh flat-shaded by numeric GT4 surface ID
+     (`0`–`23`), with wet and steep/wall overlays. Do not assign game-authored names to IDs unless
+     the name is verified; see [CONTRACTS.md](CONTRACTS.md).
    - Coordinate & scale check (shows a reference 4.5 m × 1.8 m car box at each spawn point).
 2. **Export Bundle** (original worlds):
    - Bakes tagged colliders into `collision.glb`, merges/chunks visual meshes into
@@ -119,17 +126,17 @@ gt4r-mapbuild --game-dir "C:\...\steamapps\common\ARK" \
 1. **Locate & mount packages**: Open the user's local `.pak` / `.uasset` / `.umap` files
    specified by `recipe.json` (`source.engine`, `source.map_path`).
 2. **Region filter**: Load only the landscape tiles, sublevels, and static/instanced actors
-   intersecting `recipe.bounds` (min/max world box).
+   intersecting `source.bounds_min` / `source.bounds_max` (min/max in source-native coordinates).
 3. **Apply skips**:
    - Drop actor classes listed in `skip_classes` (e.g. creature spawners, triggers, audio
      volumes, small foliage).
    - Drop asset paths matching `skip_assets` (wildcards supported, e.g. `*/Foliage/Bushes/*`).
-   - Drop individual instances matching `skip_instances` by `(asset_path, approx_pos, radius)`
-     — matching by asset path + position is resilient to minor actor ID shifts across patches.
+    - Drop individual instances matching `skip_instances` by `(asset_path, pos, radius)`
+      — matching by asset path + position is resilient to minor actor ID shifts across patches.
    - Drop any object whose bounds fall inside `exclusion_boxes`.
 4. **Build visual chunks (`visual.glb`)**:
-   - Convert UE coordinates (Z-up, centimeters) to GT4 coordinates (Y-up, meters: divide by 100,
-     swap Y/Z, fix handedness).
+   - Convert UE coordinates (X-forward, Y-right, Z-up, centimeters) to GT4 map coordinates using
+     `(-source_y, source_z, source_x) / 100`; reverse triangle winding. See [CONTRACTS.md](CONTRACTS.md).
    - Group terrain tiles and remaining static props into spatial chunks (e.g. 256 m × 256 m),
      embed PNG textures, and bake simple vertex lighting if desired.
 5. **Build collision mesh (`collision.glb`)**:
@@ -158,8 +165,9 @@ Example structure for an external map recipe:
   "name": "Herbivore Island",
   "version": 1,
   "source": {
+    "engine": "ue4",
     "game": "ark_se",
-    "map": "/Game/Maps/TheIslandSubMaps/TheIsland",
+    "map_path": "/Game/Maps/TheIslandSubMaps/TheIsland",
     "bounds_min": [220000, 180000, -15000],
     "bounds_max": [320000, 280000, 25000]
   },
@@ -173,16 +181,14 @@ Example structure for an external map recipe:
     "*/Foliage/Bush*"
   ],
   "skip_instances": [
-    { "asset": "/Game/PrimalEarth/Environment/Rocks/SM_Rock_04", "pos": [2512.4, 18.2, 2190.1], "radius": 3.0 }
+    { "asset_path": "/Game/PrimalEarth/Environment/Rocks/SM_Rock_04", "pos": [2512.4, 18.2, 2190.1], "radius": 3.0 }
   ],
   "exclusion_boxes": [
     { "min": [2480.0, 0.0, 2150.0], "max": [2540.0, 40.0, 2220.0] }
   ],
   "surface_rules": {
-    "Sand": { "surface": 10, "wet": false },
-    "Grass": { "surface": 11, "wet": false },
-    "Rock": { "surface": 0, "wet": false },
-    "ShallowWater": { "surface": 10, "wet": true }
+    "LayerA": { "surface": 0, "wet": false },
+    "LayerB": { "surface": 0, "wet": true }
   },
   "surface_overrides": [
     { "min": [2500.0, 0.0, 2170.0], "max": [2530.0, 30.0, 2200.0], "surface": 0, "wet": false }
@@ -200,14 +206,22 @@ Example structure for an external map recipe:
 }
 ```
 
+The recipe field names and coordinate frames are defined in [CONTRACTS.md](CONTRACTS.md). In
+particular, source bounds use native source units, while actor skip positions, exclusion boxes,
+surface overrides, spawns, walls, and reset height use GT4 map coordinates in meters. The
+`surface_rules` numbers above are explicit author choices, not inferred semantic names for GT4
+surface IDs.
+
 ---
 
 ## 5. Visual Authoring Loop in Unity
 
 1. **Initial pull (Editor Preview mode)**:
    Run `gt4r-mapbuild --editor-preview` for the target region. Instead of merging props into
-   chunks, it writes a preview scene manifest where each actor keeps its `GT4SourceActorTag`
-   (`asset_path`, `source_pos`).
+    chunks, it writes a preview scene manifest where each actor keeps its `GT4SourceActorTag`
+    (`asset_path`, source-native position, and separately converted map-space position/bounds).
+    Lock exact preview field names before Phase 3. Recipe `skip_instances.pos` is written in
+    map-space meters, as defined in [CONTRACTS.md](CONTRACTS.md).
 2. **Open in Unity**:
    The Unity toolkit loads the preview terrain and tagged actors into a local scratch scene
    (gitignored).

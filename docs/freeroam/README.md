@@ -155,12 +155,16 @@ self-contained directory outside the repo containing `map.json`, `collision.glb`
 
 Once Stage 2 loads custom map bundles, bringing in a region from an external 3D game is an
 offline conversion workflow run locally against the user's own installed game files.
+The implementation order is in [INTEGRATED_PLAN.md](INTEGRATED_PLAN.md); the Unity authoring
+workflow is in [UNITY-PIPELINE.md](UNITY-PIPELINE.md), and shared coordinate and surface rules are
+in [CONTRACTS.md](CONTRACTS.md).
 
 ### Steps
 
 1. **Region extraction**
-   - Export a bounded, drivable area (for example, Herbivore Island or South Beach from *The
-     Island* in ARK) to glTF/OBJ + textures using standard Unreal asset export tools.
+   - The planned local importer reads a bounded, drivable area (for example, Herbivore Island or
+     South Beach from *The Island* in ARK) from the user's own installation and writes a local map
+     bundle. Game files and extracted assets stay outside the repository.
    - Start with a modest footprint (~1–2 km across) before scaling up.
 
 2. **Mesh splitting & cleanup (offline script / Blender pipeline)**
@@ -168,10 +172,10 @@ offline conversion workflow run locally against the user's own installed game fi
      decimate distant geometry, and bake simple vertex/ambient lighting so the scene renders
      cleanly and fast.
    - **Collision mesh**:
-     - Simplify terrain into a smooth, hole-free drivable mesh under the `Runway` triangle
-       budget (decimate flat areas aggressively; keep resolution on hills and trails).
-     - Map terrain layers or vertex colors to GT4 surfaces: sand → dirt/gravel, grass → grass,
-       rock/stone → asphalt/cobble, shallow water → wet surface.
+      - Simplify terrain into a smooth, hole-free drivable mesh under the `Runway` triangle
+        budget (decimate flat areas aggressively; keep resolution on hills and trails).
+      - Map source layers to explicit numeric GT4 surface IDs and wet states in the recipe; do not
+        infer unverified GT4 surface names. See [CONTRACTS.md](CONTRACTS.md).
      - Convert steep cliffs, large boulders, and tree trunks into wall segments so cars slide
        and bounce instead of snagging on raw prop meshes.
 

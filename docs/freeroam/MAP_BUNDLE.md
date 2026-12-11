@@ -40,7 +40,7 @@ The file is limited to 1 MiB. The supported fields are:
 | `name` | yes | Display name, 1–128 UTF-8 bytes. |
 | `version` | yes | Integer `1`, the bundle schema version. |
 | `collision_hash` | yes | Lowercase SHA-256 hex of the exact `collision.glb` bytes. Checked during discovery. |
-| `spawns` | yes | Non-empty array of spawn objects with `pos: [x,y,z]` in meters and `heading` in radians about +Y. |
+| `spawns` | yes | Non-empty array of spawn objects with `pos: [x,y,z]` in meters and `heading` in radians about +Y (zero along +Z, positive toward +X). |
 | `materials` | yes | Object from collision glTF material names to `{ "surface": 0..23, "wet": boolean }`. `wet` defaults to false. |
 | `walls` | no | Array of `{ "points": [[x,y,z], ...], "closed": boolean }`; at least two points for open chains and three for closed chains. |
 | `reset_y` | no | Finite Y-height in meters below which a car is considered out of bounds. |
@@ -55,7 +55,8 @@ sun direction `[0.3, -1, 0.2]`, sun color `[1, 1, 1]`, ambient color `[0.35, 0.3
 color `[0.65, 0.72, 0.8]`, fog start `500 m`, and fog end `1000 m`.
 
 Positions, headings, reset height, and fog distances must be finite numbers. Material surface IDs
-are the engine's GT4 surface indices; the `wet` flag selects the corresponding wet surface variant.
+are the engine's GT4 surface indices (`0..23`); the `wet` flag selects the corresponding wet
+surface variant. See [CONTRACTS.md](CONTRACTS.md) for verified wet mappings and behavior groups.
 Every collision primitive's material name must have a mapping when collision geometry is built.
 
 Example (the hash must be generated from the actual collision file):
