@@ -61,8 +61,8 @@ Both paths produce the same self-contained directory loaded by GT4R at runtime:
   - Kept within `Runway`'s current `u16` index budget (≤ 65,535 vertices and ≤ 65,535 triangles).
   - `map.json`'s `collision_hash` is the lowercase SHA-256 of this file.
 - `visual.glb`
-  - Chunked renderable geometry and embedded textures for the custom scene renderer, drawn
-    alongside the existing course scene.
+  - Chunked renderable geometry, embedded PNG textures, and emissive material factors for the
+    custom scene renderer, drawn alongside the existing course scene.
 
 GT4R discovers immediate subdirectories of `<data folder>/maps/`. It validates `map.json`, checks
 the required GLB container headers and the collision hash, and calculates a bundle hash over the

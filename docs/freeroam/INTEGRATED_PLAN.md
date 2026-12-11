@@ -41,9 +41,9 @@ Build the authoring foundation in `F:\Games\GT4R-CustomMapAuthor\Assets\GT4RMapA
    - Surface visualization mode: flat-shaded collision preview color-coded by numeric GT4 surface ID (`0..23`), with wet and steep/wall overlays; use only verified labels.
 3. **Direct Bundle Exporter (`Export Bundle`)**:
    - Bakes tagged colliders into `collision.glb` (single embedded buffer, named materials, Y-up right-handed meters, ≤ 65,535 verts/tris).
-   - Chunks visual meshes into 256 m × 256 m cells with embedded PNG textures into `visual.glb`.
+    - Chunks visual meshes into 256 m × 256 m cells with embedded PNG textures and emissive factors into `visual.glb`.
    - Emits `map.json` with `collision_hash` (lowercase SHA-256 of `collision.glb`).
-4. **Milestone 1 Check**: Re-create a small original test track in Unity, click **Export Bundle**, and drive it in `gt4r <disc> --custom-map <id>`.
+4. **Milestone 1 Check**: Build the roughly 1 km Neon City Test loop in Unity, export it with **Export Bundle**, and drive it in `gt4r <disc> --custom-map <id|bundle-directory>`. This is the pre-ARK exporter regression fixture.
 
 ---
 
@@ -109,10 +109,13 @@ Make the converted world feel great to drive and guarantee multiplayer compatibi
 2. **Starting point — answered**: Follow the integrated build order: shared contracts, Unity authoring/export, then the local CLI.
 3. **Local game install — pending verification**: ARK: Survival Evolved was being installed when the answer was recorded on 2026-12-11. Verify that it is installed before Phase 2; no ARK files are needed for Steps 0 or 1.
 
-The Unity 6.6 Editor is now connected and ready. Step 1 is authorized to add C# source files; it must not alter scenes, prefabs, or unrelated project assets.
+The Unity 6.6 Editor is connected. The city test is a separate new scene; `SampleScene` remains untouched.
 
 ### Work Started on Steps 0 and 1
 - **Step 0 — complete for the current tool boundary**: [CONTRACTS.md](CONTRACTS.md) records the verified surface IDs and wet remaps, the Unity/UE4-to-map transforms and heading rules, and the recipe v1 coordinate split. `MAP_BUNDLE.md` now specifies spawn heading zero and positive direction. The first UE4-region check remains scheduled for Phase 2.
-- **Step 1 — initial implementation in place**: `Assets/GT4RMapAuthoring/` in the Unity project contains the six scene components, coordinate conversion helpers, a UI Toolkit authoring window, live collision budget summary, and a direct bundle exporter for tagged `MeshCollider` geometry and rendered `MeshFilter` meshes. It writes `map.json`, `collision.glb`, and chunked `visual.glb` with embedded PNG base-color textures; surface zones, spawns, walls, and reset height are included.
-- **Still outstanding in Phase 1**: the numeric surface visualization overlay, an authored sample scene and full export-to-GT4R drive check, and edge-case validation with a real scene. No scene or prefab was changed for this initial code pass.
-- **Checks run**: Unity `6000.6.10f1` script compilation completed with zero errors and warnings; the coordinate/GLB writer smoke checks passed; the UI Toolkit layout loaded in the Editor. The approved Editor migration updated Unity project/package settings; existing local edits were not reset or discarded.
+- **Step 1 — city test complete**: `Assets/Scenes/GT4NeonCityTest.unity` is a procedural 8 × 8 neon-dusk city grid, about 0.9 km across. It uses the project-local palette, URP light/Volume setup, tagged driveable roads and sidewalks, a wet-surface test zone, 257 wall splines, one spawn, and a reset plane. Generated meshes and materials are in `Assets/GT4RMapAuthoring/CityTest/Generated/`.
+- **Bundle pipeline check — passed**: exported `neon_city_test` to the approved scratch directory `C:\Users\Sam\AppData\Local\Temp\opencode\gt4r-neon-city-test\neon_city_test`. `collision_hash` matches the collision GLB; the bundle has one spawn, dry and wet surface-0 mappings, 257 walls, and chunked visual geometry with emissive material factors. The city uses flat palette materials rather than texture assets; the GLB writer's separate smoke check covers embedded PNGs. GT4 Revisited loaded the bundle and the car reached 48 mph under scripted input.
+- **Local test folder created**: `F:\Games\GT4R\NeonCityTest` contains a freshly built/installed RelWithDebInfo GT4R app, `maps/neon_city_test/`, the standard test playground, docs/licenses, `run_neon_city.cmd`, and `README-NEON-CITY.md`. The launcher uses the user's disc path (or `GT4R_DISC`) and a folder-local data directory; the disc image is not copied. The launcher itself was smoke-tested with scripted driving.
+- **Still outstanding in Phase 1**: numeric surface visualization overlay and broader exporter edge-case coverage. The city loop is a static test scene; the runtime drive was verified in GT4R, not Play Mode in Unity.
+- **Checks run**: Unity `6000.6.10f1` compilation completed with zero errors/warnings; coordinate and GLB writer checks passed; palette audit found zero `Default-Material` renderers and confirmed the palette skybox, four Volume overrides, and camera post-processing. Unity and GT4R captures were inspected. `SampleScene` was left untouched.
+- **City look chosen**: Neon dusk with ink asphalt, brighter blue-slate concrete, blue glass, cyan/magenta emissive accents, cool ambient light, and restrained Bloom. The city palette is defined in `GT4CityTestPalette.cs`.

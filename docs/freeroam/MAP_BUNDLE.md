@@ -18,8 +18,8 @@ The directory name must match `map.json`'s `id`. The two geometry files are bina
 (`.glb`) files. They must be self-contained: their buffers and images are embedded, not external
 paths. Coordinates use Y-up, right-handed GT4 coordinates and meters. `collision.glb` contains
 only drivable ground geometry; `visual.glb` contains the rendered scene, including any visual
-terrain also represented by the collision mesh. The visual loader supports embedded PNG textures;
-unsupported image formats are reported and appear white.
+terrain also represented by the collision mesh. The visual loader supports embedded PNG textures
+and glTF `emissiveFactor` material values; unsupported image formats are reported and appear white.
 
 For `collision.glb`, version 1 accepts one embedded buffer, triangle-list primitives, FLOAT VEC3
 positions, optional UNSIGNED_BYTE/SHORT/INT scalar indices, and named glTF materials. Sparse
